@@ -1,0 +1,116 @@
+use crate::catalog::Catalog;
+use std::{error::Error, ffi::c_void, io, path::PathBuf};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoop},
+    window::WindowBuilder,
+};
+use wry::http::{Method, Response};
+use wry::{NewWindowResponse, WebContext, WebViewBuilder};
+
+const HOME: &str = "http://player.localhost/";
+const API_HELP: &str =
+    "https://help.soundcloud.com/hc/en-us/articles/115003446727-SoundCloud-Public-APIs";
+const CONTENT_POLICY: &str = concat!(
+    "default-src 'none'; script-src 'self' https://w.soundcloud.com; style-src 'self'; ",
+    "img-src 'self' https://*.sndcdn.com; frame-src https://w.soundcloud.com; ",
+    "connect-src 'self'; base-uri 'none'; form-action 'none'"
+);
+
+pub(crate) fn response(status: u16, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header("Content-Type", content_type)
+        .header("Content-Security-Policy", CONTENT_POLICY)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "no-store")
+        .body(body)
+        .expect("static response headers")
+}
+
+pub fn run() -> Result<(), Box<dyn Error>> {
+    let profile = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is missing"))?
+        .join("SoundCloudRust");
+    let event_loop = EventLoop::new();
+
+    let window = WindowBuilder::new()
+        .with_title("SoundCloud Desktop")
+        .with_inner_size(LogicalSize::new(1150.0, 780.0))
+        .with_min_inner_size(LogicalSize::new(480.0, 360.0))
+        .build(&event_loop)?;
+
+    let catalog = Catalog::from_environment(profile.clone())?;
+    let mut context = WebContext::new(Some(profile.join("WebView2")));
+    let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .with_asynchronous_custom_protocol("player".into(), move |_, request, responder| {
+            if request.uri().path().starts_with("/api/") {
+                catalog.handle(&request, responder);
+                return;
+            }
+            if request.method() != Method::GET {
+                responder.respond(response(405, "text/plain", Vec::new()));
+                return;
+            }
+
+            let (kind, body) = match request.uri().path() {
+                "/" => (
+                    "text/html; charset=utf-8",
+                    include_bytes!("player.html").as_slice(),
+                ),
+                "/player.css" => (
+                    "text/css; charset=utf-8",
+                    include_bytes!("player.css").as_slice(),
+                ),
+                "/player.js" => (
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("player.js").as_slice(),
+                ),
+                _ => {
+                    responder.respond(response(404, "text/plain", Vec::new()));
+                    return;
+                }
+            };
+            responder.respond(response(200, kind, body.to_vec()));
+        })
+        .with_url("player://localhost/")
+        .with_clipboard(true)
+        .with_navigation_handler(|address| address == HOME)
+        .with_new_window_req_handler(|address, _| {
+            if address == API_HELP {
+                crate::account::open_browser(API_HELP);
+            }
+            NewWindowResponse::Deny
+        })
+        .build(&window)?;
+
+    event_loop.run(move |event, _, flow| {
+        let _keep_alive = (&webview, &window, &context);
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => *flow = ControlFlow::Exit,
+            _ => {}
+        }
+    })
+}
+
+pub fn startup_error(error: &str) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(owner: *mut c_void, text: *const u16, title: *const u16, flags: u32) -> i32;
+    }
+
+    let text: Vec<u16> =
+        format!("Could not start SoundCloud Desktop. Check that Microsoft Edge WebView2 Runtime is installed.\n\n{error}")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+    let title: Vec<u16> = "SoundCloud Desktop\0".encode_utf16().collect();
+    // The UTF-16 buffers are NUL-terminated and live through the synchronous call.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10) };
+}

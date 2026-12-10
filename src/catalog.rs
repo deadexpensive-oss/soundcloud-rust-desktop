@@ -1,0 +1,584 @@
+use std::{
+    env, fs, io,
+    path::PathBuf,
+    sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
+    time::Duration,
+};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde::Serialize;
+use serde_json::{json, Value};
+use url::Url;
+use wry::{http::Request, RequestAsyncResponder};
+
+use crate::{
+    account::{Callback, PendingLogin, Session, Token, REDIRECT},
+    desktop::response,
+};
+
+const API: &str = "https://api.soundcloud.com";
+const TOKEN_URL: &str = "https://secure.soundcloud.com/oauth/token";
+
+pub struct Catalog {
+    jobs: Option<SyncSender<Job>>,
+}
+
+struct Job {
+    route: Route,
+    responder: RequestAsyncResponder,
+}
+
+enum Route {
+    Status,
+    Login,
+    Disconnect,
+    Resource { url: Url, kind: Resource },
+}
+
+#[derive(Clone, Copy)]
+enum Resource {
+    Search,
+    Tracks,
+    Playlists,
+    Profile,
+}
+
+#[derive(Serialize)]
+struct NextPage {
+    key: String,
+    value: String,
+}
+
+struct Api {
+    agent: ureq::Agent,
+    id: String,
+    secret: String,
+    path: PathBuf,
+    account: Option<Session>,
+    guest: Option<Session>,
+    pending: Option<PendingLogin>,
+    login_error: Option<&'static str>,
+}
+
+impl Catalog {
+    pub fn from_environment(directory: PathBuf) -> io::Result<Self> {
+        let credentials = env::var("SOUNDCLOUD_CLIENT_ID")
+            .ok()
+            .zip(env::var("SOUNDCLOUD_CLIENT_SECRET").ok())
+            .filter(|(id, secret)| !id.trim().is_empty() && !secret.trim().is_empty());
+
+        let jobs = if let Some((id, secret)) = credentials {
+            fs::create_dir_all(&directory)?;
+            let session_lock = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(directory.join("account.lock"))?;
+            session_lock.try_lock().map_err(|error| {
+                io::Error::other(format!("Этот профиль SoundCloud уже открыт. {error}"))
+            })?;
+            let (send, receive) = mpsc::sync_channel::<Job>(3);
+            std::thread::Builder::new()
+                .name("soundcloud-api".into())
+                .spawn(move || {
+                    let _session_lock = session_lock;
+                    let path = directory.join("account.dat");
+                    let account = Session::load(&path, &id);
+                    let agent = ureq::Agent::new_with_config(
+                        ureq::Agent::config_builder()
+                            .timeout_global(Some(Duration::from_secs(12)))
+                            .max_redirects(0)
+                            .tls_config(
+                                ureq::tls::TlsConfig::builder()
+                                    .provider(ureq::tls::TlsProvider::NativeTls)
+                                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                                    .build(),
+                            )
+                            .build(),
+                    );
+                    let mut api = Api {
+                        agent,
+                        id,
+                        secret,
+                        path,
+                        account,
+                        guest: None,
+                        pending: None,
+                        login_error: None,
+                    };
+
+                    loop {
+                        let job = if api.pending.is_some() {
+                            api.poll_login();
+                            match receive.recv_timeout(Duration::from_millis(150)) {
+                                Ok(job) => job,
+                                Err(RecvTimeoutError::Timeout) => continue,
+                                Err(RecvTimeoutError::Disconnected) => break,
+                            }
+                        } else {
+                            let Ok(job) = receive.recv() else { break };
+                            job
+                        };
+                        api.handle(job);
+                    }
+                })?;
+            Some(send)
+        } else {
+            None
+        };
+        Ok(Self { jobs })
+    }
+
+    pub fn handle(&self, request: &Request<Vec<u8>>, responder: RequestAsyncResponder) {
+        let Some(jobs) = &self.jobs else {
+            if request.uri().path() == "/api/status" {
+                reply(
+                    responder,
+                    200,
+                    json!({ "configured": false, "connected": false, "pending": false }),
+                );
+            } else {
+                fail(
+                    responder,
+                    503,
+                    "Для этой функции требуется зарегистрированное API-приложение SoundCloud.",
+                );
+            }
+            return;
+        };
+
+        let Some(route) = parse_route(request) else {
+            fail(responder, 400, "Неизвестный или некорректный запрос.");
+            return;
+        };
+        if let Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) =
+            jobs.try_send(Job { route, responder })
+        {
+            fail(
+                job.responder,
+                503,
+                "Подождите завершения текущего запроса и повторите.",
+            );
+        }
+    }
+}
+
+impl Api {
+    fn handle(&mut self, Job { route, responder }: Job) {
+        match route {
+            Route::Status => reply(
+                responder,
+                200,
+                json!({
+                    "configured": true, "connected": self.account.is_some(),
+                    "pending": self.pending.is_some(), "error": self.login_error,
+                    "authorization_url": self.pending.as_ref().map(PendingLogin::authorization),
+                }),
+            ),
+            Route::Login => {
+                if self.pending.is_some() || self.account.is_some() {
+                    fail(responder, 409, "Вход уже начат или аккаунт подключён.");
+                    return;
+                }
+                self.login_error = None;
+                match PendingLogin::start(&self.id) {
+                    Ok(login) => {
+                        let data =
+                            json!({ "pending": true, "authorization_url": login.authorization() });
+                        self.pending = Some(login);
+                        reply(responder, 202, data);
+                    }
+                    Err(error) => fail(responder, 502, error),
+                }
+            }
+            Route::Disconnect => self.disconnect(responder),
+            Route::Resource { url, kind } => {
+                let account_required = !matches!(kind, Resource::Search);
+                if account_required && self.account.is_none() {
+                    fail(responder, 401, "Войдите в аккаунт SoundCloud.");
+                    return;
+                }
+                match self.get_resource(&url, kind) {
+                    Ok(result) => reply(responder, 200, result),
+                    Err(error) => {
+                        let (code, message) = describe_error(&error);
+                        fail(responder, code, message);
+                    }
+                }
+            }
+        }
+    }
+
+    fn poll_login(&mut self) {
+        let Some(result) = self.pending.as_ref().and_then(PendingLogin::poll) else {
+            return;
+        };
+        self.pending = None;
+        let callback = match result {
+            Ok(callback) => callback,
+            Err(error) => {
+                self.login_error = Some(error);
+                return;
+            }
+        };
+        match self.exchange(&callback) {
+            Ok(token) => {
+                let session = Session::new(&self.id, token);
+                if session.save(&self.path).is_err() {
+                    self.login_error =
+                        Some("Вход выполнен. Сессию не удалось сохранить между запусками.");
+                }
+                self.account = Some(session);
+            }
+            Err(_) => {
+                self.login_error =
+                    Some("SoundCloud отклонил завершение входа. Проверьте ключ и адрес возврата.")
+            }
+        }
+    }
+
+    fn exchange(&self, callback: &Callback) -> Result<Token, ureq::Error> {
+        self.agent
+            .post(TOKEN_URL)
+            .header("Accept", "application/json")
+            .send_form([
+                ("grant_type", "authorization_code"),
+                ("client_id", self.id.as_str()),
+                ("client_secret", self.secret.as_str()),
+                ("redirect_uri", REDIRECT),
+                ("code_verifier", callback.verifier.as_str()),
+                ("code", callback.code.as_str()),
+            ])?
+            .body_mut()
+            .read_json()
+    }
+
+    fn get_resource(&mut self, url: &Url, kind: Resource) -> Result<Value, ureq::Error> {
+        let use_account = self.account.is_some();
+        let header = self.authorization(use_account, false)?;
+        let result = match self.get_json(url, &header) {
+            Err(ureq::Error::StatusCode(401)) => {
+                let header = self.authorization(use_account, true)?;
+                match self.get_json(url, &header) {
+                    Err(ureq::Error::StatusCode(401)) if use_account => {
+                        self.account = None;
+                        let _ = fs::remove_file(&self.path);
+                        return Err(ureq::Error::StatusCode(401));
+                    }
+                    result => result?,
+                }
+            }
+            result => result?,
+        };
+        if matches!(kind, Resource::Profile) {
+            return Ok(json!({ "username": result.get("username") }));
+        }
+        let collection = result
+            .as_array()
+            .or_else(|| result.get("collection").and_then(Value::as_array));
+        let next = result
+            .get("next_href")
+            .and_then(Value::as_str)
+            .and_then(|href| next_page(url, href));
+        let items: Vec<_> = collection
+            .into_iter()
+            .flatten()
+            .filter_map(|item| match kind {
+                Resource::Playlists => playlist(item),
+                _ => track(item),
+            })
+            .collect();
+
+        let key = if matches!(kind, Resource::Playlists) {
+            "playlists"
+        } else {
+            "tracks"
+        };
+        let mut output = json!({ "next": next });
+        output[key] = json!(items);
+        Ok(output)
+    }
+
+    fn get_json(&self, url: &Url, header: &str) -> Result<Value, ureq::Error> {
+        self.agent
+            .get(url.as_str())
+            .header("Accept", "application/json")
+            .header("Authorization", header)
+            .call()?
+            .body_mut()
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .read_json()
+    }
+
+    fn authorization(&mut self, account: bool, force_refresh: bool) -> Result<String, ureq::Error> {
+        let stored = if account { &self.account } else { &self.guest };
+        if let Some(session) = stored {
+            if !force_refresh && !session.expired() {
+                return Ok(format!("OAuth {}", session.token.access_token));
+            }
+        }
+
+        let refresh = stored
+            .as_ref()
+            .and_then(|session| session.token.refresh_token.as_deref());
+        let next = match refresh {
+            Some(refresh) => self.refresh(refresh),
+            None if account => Err(ureq::Error::StatusCode(401)),
+            None => self.new_guest_token(),
+        };
+        let token = match next {
+            Err(ureq::Error::StatusCode(400 | 401)) if account => {
+                self.account = None;
+                let _ = fs::remove_file(&self.path);
+                return Err(ureq::Error::StatusCode(401));
+            }
+            Err(ureq::Error::StatusCode(400 | 401)) if refresh.is_some() => {
+                self.new_guest_token()?
+            }
+            result => result?,
+        };
+        let header = format!("OAuth {}", token.access_token);
+        let session = Session::new(&self.id, token);
+        if account {
+            if session.save(&self.path).is_err() {
+                self.login_error = Some("Сессию не удалось сохранить между запусками.");
+            }
+            self.account = Some(session);
+        } else {
+            self.guest = Some(session);
+        }
+        Ok(header)
+    }
+
+    fn refresh(&self, refresh: &str) -> Result<Token, ureq::Error> {
+        self.agent
+            .post(TOKEN_URL)
+            .header("Accept", "application/json")
+            .send_form([
+                ("grant_type", "refresh_token"),
+                ("client_id", self.id.as_str()),
+                ("client_secret", self.secret.as_str()),
+                ("refresh_token", refresh),
+            ])?
+            .body_mut()
+            .read_json()
+    }
+
+    fn new_guest_token(&self) -> Result<Token, ureq::Error> {
+        let credentials = STANDARD.encode(format!("{}:{}", self.id, self.secret).as_bytes());
+        self.agent
+            .post(TOKEN_URL)
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Basic {credentials}"))
+            .send_form([("grant_type", "client_credentials")])?
+            .body_mut()
+            .read_json()
+    }
+
+    fn disconnect(&mut self, responder: RequestAsyncResponder) {
+        self.pending = None;
+        self.login_error = None;
+        if let Err(error) = fs::remove_file(&self.path) {
+            if error.kind() != io::ErrorKind::NotFound {
+                fail(
+                    responder,
+                    500,
+                    "Не удалось удалить локальную сессию. Повторите выход.",
+                );
+                return;
+            }
+        }
+        let Some(session) = self.account.take() else {
+            reply(
+                responder,
+                200,
+                json!({ "connected": false, "revoked": true }),
+            );
+            return;
+        };
+        let revoked = self
+            .agent
+            .post(format!("{API}/disconnect"))
+            .header(
+                "Authorization",
+                format!("OAuth {}", session.token.access_token),
+            )
+            .send_empty()
+            .is_ok_and(|response| response.status().is_success());
+        reply(
+            responder,
+            200,
+            json!({ "connected": false, "revoked": revoked }),
+        );
+    }
+}
+
+fn track(value: &Value) -> Option<Value> {
+    let item = value.get("track").unwrap_or(value);
+    let mut url = Url::parse(item.get("permalink_url")?.as_str()?).ok()?;
+    if url.scheme() != "https" || url.host_str() != Some("soundcloud.com") {
+        return None;
+    }
+    if let Some(secret) = item
+        .get("secret_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        url.query_pairs_mut().append_pair("secret_token", secret);
+    }
+    Some(json!({
+        "url": url.as_str(),
+        "title": item.get("title")?.as_str()?,
+        "artist": item.pointer("/user/username").and_then(Value::as_str),
+        "artwork": item.get("artwork_url"),
+        "duration": item.get("duration"),
+        "access": item.get("access"),
+        "streamable": item.get("streamable"),
+        "private": item.get("sharing").and_then(Value::as_str) == Some("private") || url.query_pairs().any(|(key, _)| key == "secret_token"),
+    }))
+}
+
+fn playlist(value: &Value) -> Option<Value> {
+    let item = value.get("playlist").unwrap_or(value);
+    let urn = item
+        .get("urn")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            Some(format!(
+                "soundcloud:playlists:{}",
+                item.get("id")?.as_u64()?
+            ))
+        })?;
+    Some(json!({
+        "urn": urn,
+        "title": item.get("title")?.as_str()?,
+        "count": item.get("track_count"),
+    }))
+}
+
+fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
+    let path = request.uri().path();
+    if request.method() == "POST" {
+        return match path {
+            "/api/login" => Some(Route::Login),
+            "/api/disconnect" => Some(Route::Disconnect),
+            _ => None,
+        };
+    }
+    if request.method() != "GET" {
+        return None;
+    }
+    let params = url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
+        .collect::<Vec<_>>();
+    let param = |name| {
+        params
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_ref())
+    };
+    let (path, kind) = match path {
+        "/api/status" => return Some(Route::Status),
+        "/api/catalog" => ("/tracks".to_owned(), Resource::Search),
+        "/api/profile" => ("/me".to_owned(), Resource::Profile),
+        "/api/library" => match param("section")? {
+            "likes" => ("/me/likes/tracks".to_owned(), Resource::Tracks),
+            "history" => ("/me/recently-played/tracks".to_owned(), Resource::Tracks),
+            "uploads" => ("/me/tracks".to_owned(), Resource::Tracks),
+            "following" => ("/me/followings/tracks".to_owned(), Resource::Tracks),
+            "playlists" => ("/me/playlists".to_owned(), Resource::Playlists),
+            "liked-playlists" => ("/me/likes/playlists".to_owned(), Resource::Playlists),
+            "playlist" => {
+                let urn = param("urn")?;
+                let id = urn
+                    .strip_prefix("soundcloud:playlists:")?
+                    .parse::<u64>()
+                    .ok()?;
+                (
+                    format!("/playlists/soundcloud:playlists:{id}/tracks"),
+                    Resource::Tracks,
+                )
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut url = Url::parse(&format!("{API}{path}")).ok()?;
+    if !matches!(kind, Resource::Profile) && !path.ends_with("/recently-played/tracks") {
+        url.query_pairs_mut()
+            .append_pair("limit", "30")
+            .append_pair("linked_partitioning", "true");
+    }
+    if matches!(kind, Resource::Search) {
+        let query = param("q")?.trim();
+        if query.is_empty() || query.chars().count() > 160 {
+            return None;
+        }
+        url.query_pairs_mut()
+            .append_pair("q", query)
+            .append_pair("access", "playable");
+    }
+    if path == "/me/playlists" {
+        url.query_pairs_mut().append_pair("show_tracks", "false");
+    }
+    if let Some((key, value)) = params.iter().find(|(key, value)| valid_page(key, value)) {
+        url.query_pairs_mut().append_pair(key, value);
+    }
+    Some(Route::Resource { url, kind })
+}
+
+fn valid_page(key: &str, value: &str) -> bool {
+    match key {
+        "cursor" => !value.is_empty() && value.len() <= 2048,
+        "offset" => value.parse::<u32>().is_ok(),
+        _ => false,
+    }
+}
+
+fn next_page(original: &Url, href: &str) -> Option<NextPage> {
+    let url = original.join(href).ok()?;
+    if url.origin() != original.origin() {
+        return None;
+    }
+    url.query_pairs()
+        .find(|(key, value)| valid_page(key, value))
+        .map(|(key, value)| NextPage {
+            key: key.into_owned(),
+            value: value.into_owned(),
+        })
+}
+
+fn describe_error(error: &ureq::Error) -> (u16, &'static str) {
+    match error {
+        ureq::Error::StatusCode(401) => (
+            401,
+            "SoundCloud не принял авторизацию. Войдите снова или проверьте ключ API.",
+        ),
+        ureq::Error::StatusCode(400 | 403) => (
+            502,
+            "SoundCloud отклонил запрос. Проверьте настройки доступа.",
+        ),
+        ureq::Error::StatusCode(429) => (
+            429,
+            "SoundCloud ограничил число запросов. Попробуйте позже.",
+        ),
+        _ => (
+            502,
+            "Не удалось получить данные SoundCloud. Повторите запрос позже.",
+        ),
+    }
+}
+
+fn fail(responder: RequestAsyncResponder, status: u16, error: &str) {
+    reply(responder, status, json!({ "error": error }));
+}
+
+fn reply(responder: RequestAsyncResponder, status: u16, body: Value) {
+    responder.respond(response(
+        status,
+        "application/json",
+        body.to_string().into_bytes(),
+    ));
+}

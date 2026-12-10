@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SoundCloud Desktop</title>
+  <link rel="stylesheet" href="/player.css">
+  <script defer src="/player.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">☁</span> SoundCloud</div>
+      <nav aria-label="Медиатека">
+        <button type="button" class="nav" data-view="account"><span aria-hidden="true">◎</span> Мой SoundCloud</button>
+        <button type="button" class="nav" data-view="discover"><span aria-hidden="true">◈</span> Обзор</button>
+        <button type="button" class="nav" data-view="favorites"><span aria-hidden="true">♡</span> Избранное на ПК</button>
+        <button type="button" class="nav" data-view="playlists"><span aria-hidden="true">≡</span> Плейлисты на ПК</button>
+      </nav>
+    </aside>
+    <main>
+      <form id="search" role="search">
+        <input id="query" type="search" aria-label="Трек или исполнитель" placeholder="Трек или исполнитель" maxlength="160" required>
+        <button type="submit" class="secondary">Найти</button>
+      </form>
+      <header class="heading">
+        <div><h1 id="heading">Обзор</h1><p id="subtitle">Подборки SoundCloud</p></div>
+        <button id="new-playlist" type="button" class="accent" hidden>Создать плейлист</button>
+      </header>
+      <div id="genres" aria-label="Подборки" class="genres">
+        <button type="button" data-collection="electronic">Электроника</button>
+        <button type="button" data-collection="hip-hop">Хип-хоп</button>
+        <button type="button" data-collection="indie">Инди</button>
+        <button type="button" data-collection="r-b">R&amp;B</button>
+        <button type="button" data-collection="pop">Поп</button>
+        <button type="button" data-collection="metal">Метал</button>
+        <button type="button" data-collection="chill">Лоу-фай</button>
+      </div>
+      <div id="account-pane" hidden>
+        <section id="signin-card" aria-labelledby="signin-heading">
+          <div class="signin-icon" aria-hidden="true">☁</div>
+          <h2 id="signin-heading">Вход в SoundCloud</h2>
+          <p id="signin-state" role="status"></p>
+          <button id="connect" type="button" class="accent">Войти в SoundCloud</button>
+          <a id="api-help" href="https://help.soundcloud.com/hc/en-us/articles/115003446727-SoundCloud-Public-APIs" target="_blank" rel="noopener" hidden>Как получить доступ к API</a>
+          <div id="signin-actions" hidden>
+            <button id="copy-login" type="button" class="secondary">Скопировать ссылку</button>
+            <button id="cancel-login" type="button" class="secondary">Отмена</button>
+          </div>
+          <input id="login-link" type="url" aria-label="Ссылка на страницу входа SoundCloud" readonly hidden>
+        </section>
+        <div class="account-session">
+          <button id="disconnect" type="button" class="secondary" hidden>Отключить аккаунт</button>
+        </div>
+        <div id="account-sections" class="genres" aria-label="Библиотека SoundCloud" hidden>
+          <button type="button" data-account-section="likes">Лайки</button>
+          <button type="button" data-account-section="playlists">Мои плейлисты</button>
+          <button type="button" data-account-section="liked-playlists">Сохранённые плейлисты</button>
+          <button type="button" data-account-section="history">История</button>
+          <button type="button" data-account-section="following">Подписки</button>
+          <button type="button" data-account-section="uploads">Загрузки</button>
+        </div>
+        <button id="account-back" type="button" class="secondary" hidden>К плейлистам</button>
+        <ul id="account-playlists" aria-label="Плейлисты SoundCloud" hidden></ul>
+      </div>
+      <div id="playlist-pane" hidden>
+        <label for="playlist">Мои плейлисты</label>
+        <select id="playlist"></select>
+      </div>
+      <p id="status" role="status" hidden></p>
+      <button id="retry" type="button" class="secondary" hidden>Обновить подборку</button>
+      <ul id="tracks" aria-label="Треки"></ul>
+      <button id="more" class="secondary" type="button" hidden>Показать ещё</button>
+    </main>
+  </div>
+  <footer id="now-playing" hidden>
+    <div class="player-header">
+      <div class="playing-meta">
+        <strong id="playing-title"></strong>
+        <span id="playing-artist"></span>
+      </div>
+      <div class="transport">
+        <button id="previous" class="secondary" type="button" aria-label="Предыдущий трек">⏮</button>
+        <button id="next" class="secondary" type="button" aria-label="Следующий трек">⏭</button>
+      </div>
+    </div>
+    <div id="player"></div>
+  </footer>
+  <div id="collection-widget" aria-hidden="true" inert></div>
+  <dialog id="playlist-dialog">
+    <form method="dialog">
+      <h2 id="dialog-title">Создать плейлист</h2>
+      <label id="existing-label" for="existing-playlist" hidden>Добавить в плейлист</label>
+      <select id="existing-playlist" hidden></select>
+      <label for="playlist-name">Название нового плейлиста</label>
+      <input id="playlist-name" maxlength="80" autocomplete="off">
+      <p id="dialog-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button value="cancel" class="secondary">Отмена</button>
+        <button value="save" class="accent">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
