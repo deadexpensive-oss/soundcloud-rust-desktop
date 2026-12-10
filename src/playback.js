@@ -74,7 +74,7 @@ function updatePlayButton() {
 function updateQueueButtons() {
   $('#previous').disabled = playback.index <= 0;
   const hasNext = playback.index + 1 < playback.queue.length;
-  $('#next').disabled = !hasNext && (!wave?.sources.length || wave.busy);
+  $('#next').disabled = !hasNext && !canRefillWave(wave);
 }
 
 function showPlayingTrack(track) {
@@ -99,10 +99,12 @@ function showPlayingTrack(track) {
 
 async function advancePlayback() {
   const session = wave;
+  const { queue, controller } = playback;
   const current = playback.index;
   const next = current + 1;
-  if (next >= playback.queue.length && session && !session.busy) await extendWave(session);
-  if (wave === session && playback.index === current && next < playback.queue.length) await playAt(next);
+  if (next >= queue.length && canRefillWave(session)) await extendWave(session);
+  if (wave === session && playback.queue === queue && playback.controller === controller
+    && playback.index === current && next < queue.length) await playAt(next);
 }
 
 async function tryPlay(signal) {
@@ -204,6 +206,7 @@ document.addEventListener('DOMContentLoaded', () => {
   audio.addEventListener('play', () => {
     updatePlayButton();
     playbackStatus('');
+    if (canRefillWave(wave) && playback.queue.length - playback.index <= 2) extendWave(wave);
   });
   audio.addEventListener('pause', updatePlayButton);
   audio.addEventListener('timeupdate', playbackPosition);

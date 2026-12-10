@@ -334,7 +334,7 @@ function trackRow(track, tracks, index) {
   play.append(cover, text);
   play.onclick = () => {
     if (view.name === 'wave') {
-      playAt(playback.queue.indexOf(track));
+      playAt(playback.queue.findIndex(item => item.url === track.url));
       return;
     }
     stopWave();
