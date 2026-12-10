@@ -17,6 +17,9 @@ use crate::{
     desktop::response,
 };
 
+mod playback;
+use playback::StreamRequest;
+
 const API: &str = "https://api.soundcloud.com";
 const TOKEN_URL: &str = "https://secure.soundcloud.com/oauth/token";
 
@@ -33,6 +36,8 @@ enum Route {
     Status,
     Login,
     Disconnect,
+    Stream(StreamRequest),
+    Resolve(StreamRequest),
     Resource { url: Url, kind: Resource },
 }
 
@@ -205,6 +210,34 @@ impl Api {
                 }
             }
             Route::Disconnect => self.disconnect(responder),
+            Route::Stream(source) => {
+                match self.authenticated(|api, header| api.resolve_playback(&source, header)) {
+                    Ok(result) => reply(responder, 200, result),
+                    Err(ureq::Error::StatusCode(403 | 404 | 422)) => {
+                        fail(
+                            responder,
+                            422,
+                            "SoundCloud не предоставляет полный поток для этой записи.",
+                        );
+                    }
+                    Err(error) => {
+                        let (code, message) = describe_error(&error);
+                        fail(responder, code, message);
+                    }
+                }
+            }
+            Route::Resolve(source) => {
+                match self.authenticated(|api, header| api.inspect_source(&source, header)) {
+                    Ok(result) => reply(responder, 200, result),
+                    Err(ureq::Error::StatusCode(404)) => {
+                        fail(responder, 404, "Запись или подборка SoundCloud недоступна.");
+                    }
+                    Err(error) => {
+                        let (code, message) = describe_error(&error);
+                        fail(responder, code, message);
+                    }
+                }
+            }
             Route::Resource { url, kind } => {
                 let account_required = !matches!(kind, Resource::Search);
                 if account_required && self.account.is_none() {
@@ -267,35 +300,15 @@ impl Api {
     }
 
     fn get_resource(&mut self, url: &Url, kind: Resource) -> Result<Value, ureq::Error> {
-        let use_account = self.account.is_some();
-        let header = self.authorization(use_account, false)?;
-        let result = match self.get_json(url, &header) {
-            Err(ureq::Error::StatusCode(401)) => {
-                let header = self.authorization(use_account, true)?;
-                match self.get_json(url, &header) {
-                    Err(ureq::Error::StatusCode(401)) if use_account => {
-                        self.account = None;
-                        let _ = fs::remove_file(&self.path);
-                        return Err(ureq::Error::StatusCode(401));
-                    }
-                    result => result?,
-                }
-            }
-            result => result?,
-        };
+        let result = self.authenticated(|api, header| api.get_json(url, header))?;
         if matches!(kind, Resource::Profile) {
             return Ok(json!({ "username": result.get("username") }));
         }
-        let collection = result
-            .as_array()
-            .or_else(|| result.get("collection").and_then(Value::as_array));
         let next = result
             .get("next_href")
             .and_then(Value::as_str)
             .and_then(|href| next_page(url, href));
-        let items: Vec<_> = collection
-            .into_iter()
-            .flatten()
+        let items: Vec<_> = collection(&result)
             .filter_map(|item| match kind {
                 Resource::Playlists => playlist(item),
                 _ => track(item),
@@ -310,6 +323,26 @@ impl Api {
         let mut output = json!({ "next": next });
         output[key] = json!(items);
         Ok(output)
+    }
+
+    fn authenticated<T>(
+        &mut self,
+        request: impl Fn(&Self, &str) -> Result<T, ureq::Error>,
+    ) -> Result<T, ureq::Error> {
+        let account = self.account.is_some();
+        let header = self.authorization(account, false)?;
+        match request(self, &header) {
+            Err(ureq::Error::StatusCode(401)) => {
+                let header = self.authorization(account, true)?;
+                let result = request(self, &header);
+                if account && matches!(result, Err(ureq::Error::StatusCode(401))) {
+                    self.account = None;
+                    let _ = fs::remove_file(&self.path);
+                }
+                result
+            }
+            result => result,
+        }
     }
 
     fn get_json(&self, url: &Url, header: &str) -> Result<Value, ureq::Error> {
@@ -427,8 +460,21 @@ impl Api {
     }
 }
 
+fn collection(response: &Value) -> impl Iterator<Item = &Value> {
+    response
+        .as_array()
+        .or_else(|| response.get("collection").and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+}
+
 fn track(value: &Value) -> Option<Value> {
     let item = value.get("track").unwrap_or(value);
+    if item.get("access").and_then(Value::as_str) != Some("playable")
+        || item.get("streamable").and_then(Value::as_bool) == Some(false)
+    {
+        return None;
+    }
     let mut url = Url::parse(item.get("permalink_url")?.as_str()?).ok()?;
     if url.scheme() != "https" || url.host_str() != Some("soundcloud.com") {
         return None;
@@ -442,8 +488,10 @@ fn track(value: &Value) -> Option<Value> {
     }
     Some(json!({
         "url": url.as_str(),
+        "urn": item.get("urn"),
         "title": item.get("title")?.as_str()?,
         "artist": item.pointer("/user/username").and_then(Value::as_str),
+        "artist_url": item.pointer("/user/permalink_url").and_then(Value::as_str),
         "artwork": item.get("artwork_url"),
         "duration": item.get("duration"),
         "access": item.get("access"),
@@ -493,6 +541,13 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
     };
     let (path, kind) = match path {
         "/api/status" => return Some(Route::Status),
+        "/api/stream" => {
+            return Some(Route::Stream(StreamRequest::new(
+                param("url")?,
+                param("urn"),
+            )?))
+        }
+        "/api/resolve" => return Some(Route::Resolve(StreamRequest::new(param("url")?, None)?)),
         "/api/catalog" => ("/tracks".to_owned(), Resource::Search),
         "/api/profile" => ("/me".to_owned(), Resource::Profile),
         "/api/library" => match param("section")? {

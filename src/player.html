@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Rust Desktop Player</title>
   <link rel="stylesheet" href="/player.css">
+  <script defer src="/playback.js"></script>
   <script defer src="/player.js"></script>
 </head>
 <body>
@@ -74,19 +75,34 @@
     </main>
   </div>
   <footer id="now-playing" hidden>
-    <div class="player-header">
-      <div class="playing-meta">
-        <strong id="playing-title"></strong>
-        <span id="playing-artist"></span>
+    <audio id="audio-output" preload="none"></audio>
+    <div class="player-bar" role="group" aria-label="Воспроизведение">
+      <div class="player-track">
+        <div class="player-cover" aria-hidden="true">♪<img id="playing-artwork" alt="" hidden></div>
+        <div class="playing-meta">
+          <strong id="playing-title"></strong>
+          <span id="playing-artist"></span>
+        </div>
       </div>
       <div class="transport">
         <button id="previous" class="secondary" type="button" aria-label="Предыдущий трек">⏮</button>
+        <button id="toggle-play" class="accent" type="button" aria-label="Воспроизвести">▶</button>
         <button id="next" class="secondary" type="button" aria-label="Следующий трек">⏭</button>
       </div>
+      <div class="seek-group">
+        <span id="elapsed" aria-hidden="true">0:00</span>
+        <input id="seek" type="range" min="0" max="0" step="1" value="0" aria-label="Позиция в треке" disabled>
+        <span id="total-time" aria-hidden="true">0:00</span>
+      </div>
+      <div class="player-end">
+        <label class="volume"><span aria-hidden="true">♪</span><input id="volume" type="range" min="0" max="100" value="75" aria-label="Громкость"></label>
+        <a id="track-source" href="https://soundcloud.com/" target="_blank" rel="noopener noreferrer" aria-label="Открыть источник на SoundCloud">
+          <img src="/soundcloud-source.png" alt="SoundCloud">
+        </a>
+      </div>
     </div>
-    <div id="player"></div>
+    <p id="playback-status" role="status" hidden></p>
   </footer>
-  <div id="collection-widget" aria-hidden="true" inert></div>
   <dialog id="playlist-dialog">
     <form method="dialog">
       <h2 id="dialog-title">Создать плейлист</h2>

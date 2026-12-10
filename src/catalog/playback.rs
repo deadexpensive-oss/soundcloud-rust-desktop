@@ -1,0 +1,239 @@
+use serde_json::{json, Value};
+use url::Url;
+
+use super::{collection, track, Api, API};
+
+const MISSING_STREAM: ureq::Error = ureq::Error::StatusCode(404);
+const FULL_STREAM_FIELDS: &[&str] = &["hls_aac_160_url", "hls_aac_96_url", "hls_mp3_128_url"];
+
+pub(super) struct StreamRequest {
+    permalink: Url,
+    track_id: Option<u64>,
+}
+
+impl StreamRequest {
+    pub(super) fn new(permalink: &str, urn: Option<&str>) -> Option<Self> {
+        if permalink.len() > 2048 {
+            return None;
+        }
+        let mut permalink = Url::parse(permalink).ok()?;
+        if !valid_https(&permalink)
+            || !matches!(
+                permalink.host_str(),
+                Some("soundcloud.com" | "on.soundcloud.com" | "snd.sc")
+            )
+            || permalink.path() == "/"
+        {
+            return None;
+        }
+        permalink.set_fragment(None);
+        let track_id = urn.and_then(|urn| urn.strip_prefix("soundcloud:tracks:")?.parse().ok());
+        Some(Self {
+            permalink,
+            track_id,
+        })
+    }
+
+    fn secret_token(&self) -> Option<String> {
+        self.permalink
+            .query_pairs()
+            .find(|(key, value)| key == "secret_token" && !value.is_empty() && value.len() <= 256)
+            .map(|(_, value)| value.into_owned())
+    }
+}
+
+impl Api {
+    pub(super) fn inspect_source(
+        &self,
+        source: &StreamRequest,
+        header: &str,
+    ) -> Result<Value, ureq::Error> {
+        let resource = self.resolve_permalink(&source.permalink, header)?;
+        let (kind, id) = resource_id(&resource).ok_or(MISSING_STREAM)?;
+        if kind == "playlist" {
+            return self.playlist_audio(id, source.secret_token().as_deref(), header);
+        }
+        Ok(json!({ "track": track(&resource) }))
+    }
+
+    pub(super) fn resolve_playback(
+        &self,
+        source: &StreamRequest,
+        header: &str,
+    ) -> Result<Value, ureq::Error> {
+        let mut secret = source.secret_token();
+        let id = match source.track_id {
+            Some(id) => id,
+            None => {
+                let resource = self.resolve_permalink(&source.permalink, header)?;
+                if secret.is_none() {
+                    secret = resource
+                        .get("secret_token")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty() && value.len() <= 256)
+                        .map(str::to_owned);
+                }
+                let (kind, id) = resource_id(&resource).ok_or(MISSING_STREAM)?;
+                if kind == "playlist" {
+                    return self.playlist_audio(id, secret.as_deref(), header);
+                }
+                if resource.get("access").and_then(Value::as_str) != Some("playable") {
+                    return Err(MISSING_STREAM);
+                }
+                id
+            }
+        };
+        let mut url = api_url(&format!("/tracks/soundcloud:tracks:{id}/streams"));
+        add_secret(&mut url, secret.as_deref());
+        let streams = self.get_json(&url, header)?;
+        let mut last_error = MISSING_STREAM;
+        for address in playback_candidates(&streams) {
+            match self.signed_media(address, header) {
+                Ok(media) => return Ok(json!({ "url": media })),
+                Err(error @ ureq::Error::StatusCode(401 | 429)) => return Err(error),
+                Err(error) => last_error = error,
+            }
+        }
+        Err(last_error)
+    }
+
+    fn playlist_audio(
+        &self,
+        id: u64,
+        secret: Option<&str>,
+        header: &str,
+    ) -> Result<Value, ureq::Error> {
+        let mut url = api_url(&format!("/playlists/soundcloud:playlists:{id}/tracks"));
+        add_secret(&mut url, secret);
+        let result = self.get_json(&url, header)?;
+        Ok(json!({ "tracks": collection(&result).filter_map(track).collect::<Vec<_>>() }))
+    }
+
+    fn resolve_permalink(&self, permalink: &Url, header: &str) -> Result<Value, ureq::Error> {
+        let mut url = api_url("/resolve");
+        url.query_pairs_mut().append_pair("url", permalink.as_str());
+        let mut response = self
+            .catalog_agent
+            .get(url.as_str())
+            .header("Accept", "application/json")
+            .header("Authorization", header)
+            .call()?;
+        if response.status().is_redirection() {
+            let target = redirect_to(&url, response.headers())
+                .filter(is_catalog_resource)
+                .ok_or(MISSING_STREAM)?;
+            return self.get_json(&target, header);
+        }
+        response
+            .body_mut()
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .read_json()
+    }
+
+    fn signed_media(&self, url: Url, header: &str) -> Result<String, ureq::Error> {
+        if is_media(&url) {
+            return Ok(url.into());
+        }
+        if !is_catalog_resource(&url)
+            || !url.path().starts_with("/tracks/")
+            || !url.path().contains("/streams/")
+        {
+            return Err(MISSING_STREAM);
+        }
+        let reply = self
+            .catalog_agent
+            .get(url.as_str())
+            .header("Authorization", header)
+            .call()?;
+        if !reply.status().is_redirection() {
+            return Err(MISSING_STREAM);
+        }
+        redirect_to(&url, reply.headers())
+            .filter(is_media)
+            .map(Into::into)
+            .ok_or(MISSING_STREAM)
+    }
+}
+
+fn playback_candidates(streams: &Value) -> impl Iterator<Item = Url> + '_ {
+    FULL_STREAM_FIELDS
+        .iter()
+        .filter_map(move |key| Url::parse(streams.get(key)?.as_str()?).ok())
+}
+
+fn api_url(path: &str) -> Url {
+    Url::parse(&format!("{API}{path}")).expect("fixed SoundCloud API URL")
+}
+
+fn add_secret(url: &mut Url, secret: Option<&str>) {
+    if let Some(secret) = secret {
+        url.query_pairs_mut().append_pair("secret_token", secret);
+    }
+}
+
+fn resource_id(value: &Value) -> Option<(&str, u64)> {
+    let kind = value.get("kind")?.as_str()?;
+    let prefix = match kind {
+        "track" => "soundcloud:tracks:",
+        "playlist" => "soundcloud:playlists:",
+        _ => return None,
+    };
+    let id = value
+        .get("urn")
+        .and_then(Value::as_str)
+        .and_then(|urn| urn.strip_prefix(prefix)?.parse().ok())
+        .or_else(|| value.get("id").and_then(Value::as_u64))?;
+    Some((kind, id))
+}
+
+fn valid_https(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn is_catalog_resource(url: &Url) -> bool {
+    valid_https(url)
+        && url.host_str() == Some("api.soundcloud.com")
+        && (url.path().starts_with("/tracks/") || url.path().starts_with("/playlists/"))
+}
+
+fn is_media(url: &Url) -> bool {
+    valid_https(url)
+        && url.path().ends_with(".m3u8")
+        && url.host_str().is_some_and(|host| {
+            host == "playback.media-streaming.soundcloud.cloud" || host.ends_with(".sndcdn.com")
+        })
+}
+
+fn redirect_to(base: &Url, headers: &ureq::http::HeaderMap) -> Option<Url> {
+    base.join(headers.get("Location")?.to_str().ok()?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_full_stream_fields_are_selected_in_quality_order() {
+        let response = json!({
+            "hls_aac_160_url": "https://api.soundcloud.com/tracks/test/streams/aac",
+            "hls_mp3_128_url": "https://api.soundcloud.com/tracks/test/streams/mp3",
+            "preview_mp3_128_url": "https://api.soundcloud.com/tracks/test/streams/preview"
+        });
+        let paths: Vec<_> = playback_candidates(&response)
+            .map(|url| url.path().to_owned())
+            .collect();
+        assert_eq!(
+            paths,
+            ["/tracks/test/streams/aac", "/tracks/test/streams/mp3"]
+        );
+
+        let response = json!({
+            "preview_mp3_128_url": "https://api.soundcloud.com/tracks/test/streams/preview"
+        });
+        assert!(playback_candidates(&response).next().is_none());
+    }
+}

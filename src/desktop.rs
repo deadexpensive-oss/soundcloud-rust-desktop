@@ -13,9 +13,11 @@ const HOME: &str = "http://player.localhost/";
 const API_HELP: &str =
     "https://help.soundcloud.com/hc/en-us/articles/115003446727-SoundCloud-Public-APIs";
 const CONTENT_POLICY: &str = concat!(
-    "default-src 'none'; script-src 'self' https://w.soundcloud.com; style-src 'self'; ",
-    "img-src 'self' https://*.sndcdn.com; frame-src https://w.soundcloud.com; ",
-    "connect-src 'self'; base-uri 'none'; form-action 'none'"
+    "default-src 'none'; script-src 'self'; style-src 'self'; ",
+    "img-src 'self' https://*.sndcdn.com; ",
+    "connect-src 'self' https://playback.media-streaming.soundcloud.cloud https://*.sndcdn.com; ",
+    "media-src blob: https://playback.media-streaming.soundcloud.cloud https://*.sndcdn.com; ",
+    "base-uri 'none'; form-action 'none'"
 );
 
 pub(crate) fn response(status: u16, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
@@ -75,6 +77,18 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     "text/javascript; charset=utf-8",
                     include_bytes!("player.js").as_slice(),
                 ),
+                "/playback.js" => (
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("playback.js").as_slice(),
+                ),
+                "/hls.light.min.js" => (
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("assets/hls.light.min.js").as_slice(),
+                ),
+                "/soundcloud-source.png" => (
+                    "image/png",
+                    include_bytes!("assets/soundcloud-source.png").as_slice(),
+                ),
                 _ => {
                     responder.respond(response(404, "text/plain", Vec::new()));
                     return;
@@ -86,8 +100,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .with_clipboard(true)
         .with_navigation_handler(|address| address == HOME)
         .with_new_window_req_handler(|address, _| {
-            if address == API_HELP {
-                crate::account::open_browser(API_HELP);
+            if address == API_HELP || is_soundcloud_source(&address) {
+                crate::account::open_browser(&address);
             }
             NewWindowResponse::Deny
         })
@@ -103,6 +117,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             } => *flow = ControlFlow::Exit,
             _ => {}
         }
+    })
+}
+
+fn is_soundcloud_source(address: &str) -> bool {
+    url::Url::parse(address).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("soundcloud.com")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+            && url.query().is_none()
     })
 }
 

@@ -24,7 +24,7 @@ nav { display: grid; gap: 5px; }
 .nav span { display: inline-block; font-size: 18px; text-align: center; width: 22px; }
 .nav:hover, .nav[aria-current="page"] { background: #252328; color: var(--accent); }
 main { width: min(1120px, 100%); margin: 0 auto; padding: 26px clamp(18px, 4vw, 52px) 36px; }
-body.has-player main { padding-bottom: 235px; }
+body.has-player main { padding-bottom: 150px; }
 #search { display: flex; width: min(510px, 100%); gap: 8px; }
 input, select { min-width: 0; background: #17181b; border: 1px solid #3b3c43; color: inherit; padding: 10px 12px; border-radius: 8px; }
 #query { flex: 1; }
@@ -63,20 +63,32 @@ h2 { margin: 0 0 16px; }
 .cover img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
 .track-text { display: grid; min-width: 0; gap: 2px; }
 .track-text > *, .playing-meta > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-text strong { overflow: hidden; text-overflow: ellipsis; }
 .artist, .duration { color: var(--muted); font-size: 13px; }
 .duration { min-width: 37px; text-align: right; font-variant-numeric: tabular-nums; }
 .track-play[aria-current="true"] strong, .track-action[aria-pressed="true"] { color: var(--accent); }
 .track-action { padding: 5px 8px; min-width: 33px; font-size: 17px; line-height: 1.2; }
 #status { color: var(--muted); margin: 12px 0; }
-#now-playing { position: fixed; z-index: 1; inset: auto 0 0; background: #151619; border-top: 1px solid #34353a; padding: 8px clamp(10px, 4vw, 28px) 12px; }
-.player-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
-.playing-meta { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+#now-playing { position: fixed; z-index: 1; inset: auto 0 0; background: #17181b; border-top: 1px solid #34353a; padding: 10px clamp(12px, 3vw, 28px); }
+.player-bar { display: grid; grid-template-columns: minmax(155px, 1fr) auto minmax(140px, 1.65fr) auto; align-items: center; gap: clamp(9px, 1.6vw, 24px); }
+.player-track { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.player-cover { position: relative; display: grid; place-items: center; flex: 0 0 47px; height: 47px; background: #34251f; color: var(--accent); border-radius: 8px; overflow: hidden; }
+.player-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.playing-meta { display: grid; gap: 3px; min-width: 0; }
 .playing-meta span { font-size: 13px; color: var(--muted); }
-.transport { display: flex; gap: 5px; }
-.transport button { padding: 4px 8px; }
-#player iframe { display: block; width: 100%; height: 132px; border: 0; border-radius: 8px; background: #1d1e21; }
-#collection-widget { position: fixed; left: -10000px; top: 0; width: 2px; height: 2px; overflow: hidden; }
-#collection-widget iframe { width: 2px; height: 2px; border: 0; }
+.transport { display: flex; align-items: center; gap: 6px; }
+.transport button { display: grid; place-items: center; width: 33px; height: 34px; padding: 0; }
+#toggle-play { width: 42px; height: 42px; border-radius: 50%; }
+.seek-group, .volume, .player-end { display: flex; align-items: center; gap: 9px; }
+.seek-group { min-width: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.seek-group span { min-width: 32px; text-align: center; }
+#seek, #volume { accent-color: var(--accent); padding: 0; border: 0; margin: 0; min-width: 0; cursor: pointer; }
+#seek { flex: 1; width: 100%; }
+#volume { width: clamp(50px, 7vw, 94px); }
+.volume { color: var(--muted); }
+#track-source { display: grid; place-items: center; padding: 6px; background: #121212; border-radius: 6px; }
+#track-source img { display: block; width: 60px; height: auto; }
+#playback-status { display: inline-block; margin: 5px 0 0; color: #ffc09d; font-size: 12px; }
 dialog { width: min(410px, calc(100% - 32px)); background: #202126; color: inherit; border: 1px solid #41424c; border-radius: 12px; padding: 22px; }
 dialog::backdrop { background: #09090bb8; }
 dialog label { display: block; margin: 10px 0 6px; }
@@ -91,6 +103,9 @@ dialog input, dialog select { width: 100%; }
   .nav { width: auto; padding: 7px 8px; gap: 4px; }
   main { padding-top: 15px; }
   .track { gap: 5px; }
+  .player-bar { grid-template-columns: minmax(0, 1fr) auto; row-gap: 8px; }
+  .seek-group { grid-column: 1; }
+  .player-end { grid-column: 2; justify-content: flex-end; }
 }
 
 
