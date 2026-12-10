@@ -34,15 +34,22 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is missing"))?
         .join("SoundCloudRust");
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--configure")
+        && !crate::account::Credentials::configure(&profile)?
+    {
+        return Ok(());
+    }
     let event_loop = EventLoop::new();
 
     let window = WindowBuilder::new()
-        .with_title("SoundCloud Desktop")
+        .with_title("Rust Desktop Player")
         .with_inner_size(LogicalSize::new(1150.0, 780.0))
         .with_min_inner_size(LogicalSize::new(480.0, 360.0))
         .build(&event_loop)?;
 
-    let catalog = Catalog::from_environment(profile.clone())?;
+    let catalog = Catalog::open(profile.clone())?;
     let mut context = WebContext::new(Some(profile.join("WebView2")));
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_asynchronous_custom_protocol("player".into(), move |_, request, responder| {
@@ -105,12 +112,11 @@ pub fn startup_error(error: &str) {
         fn MessageBoxW(owner: *mut c_void, text: *const u16, title: *const u16, flags: u32) -> i32;
     }
 
-    let text: Vec<u16> =
-        format!("Could not start SoundCloud Desktop. Check that Microsoft Edge WebView2 Runtime is installed.\n\n{error}")
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-    let title: Vec<u16> = "SoundCloud Desktop\0".encode_utf16().collect();
+    let text: Vec<u16> = format!("Could not start Rust Desktop Player.\n\n{error}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let title: Vec<u16> = "Rust Desktop Player\0".encode_utf16().collect();
     // The UTF-16 buffers are NUL-terminated and live through the synchronous call.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10) };
 }

@@ -1,18 +1,19 @@
 use std::{
-    env, fs, io,
+    fs, io,
     path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
     time::Duration,
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use hyper_util::client::proxy::matcher::Matcher;
 use serde::Serialize;
 use serde_json::{json, Value};
 use url::Url;
 use wry::{http::Request, RequestAsyncResponder};
 
 use crate::{
-    account::{Callback, PendingLogin, Session, Token, REDIRECT},
+    account::{Callback, Credentials, PendingLogin, Session, Token, REDIRECT},
     desktop::response,
 };
 
@@ -50,7 +51,8 @@ struct NextPage {
 }
 
 struct Api {
-    agent: ureq::Agent,
+    catalog_agent: ureq::Agent,
+    auth_agent: ureq::Agent,
     id: String,
     secret: String,
     path: PathBuf,
@@ -60,14 +62,34 @@ struct Api {
     login_error: Option<&'static str>,
 }
 
-impl Catalog {
-    pub fn from_environment(directory: PathBuf) -> io::Result<Self> {
-        let credentials = env::var("SOUNDCLOUD_CLIENT_ID")
-            .ok()
-            .zip(env::var("SOUNDCLOUD_CLIENT_SECRET").ok())
-            .filter(|(id, secret)| !id.trim().is_empty() && !secret.trim().is_empty());
+fn agent_for(target: &str, system_proxy: &Matcher) -> ureq::Agent {
+    let proxy = ureq::Proxy::try_from_env().or_else(|| {
+        let destination = target.parse().ok()?;
+        let resolved = system_proxy.intercept(&destination)?;
+        ureq::Proxy::new(&resolved.uri().to_string()).ok()
+    });
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .proxy(proxy)
+            .timeout_global(Some(Duration::from_secs(12)))
+            .max_redirects(0)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build(),
+    )
+}
 
-        let jobs = if let Some((id, secret)) = credentials {
+impl Catalog {
+    pub fn open(directory: PathBuf) -> io::Result<Self> {
+        let jobs = if let Some(Credentials {
+            client_id: id,
+            client_secret: secret,
+        }) = Credentials::load(&directory)
+        {
             fs::create_dir_all(&directory)?;
             let session_lock = fs::OpenOptions::new()
                 .create(true)
@@ -85,20 +107,10 @@ impl Catalog {
                     let _session_lock = session_lock;
                     let path = directory.join("account.dat");
                     let account = Session::load(&path, &id);
-                    let agent = ureq::Agent::new_with_config(
-                        ureq::Agent::config_builder()
-                            .timeout_global(Some(Duration::from_secs(12)))
-                            .max_redirects(0)
-                            .tls_config(
-                                ureq::tls::TlsConfig::builder()
-                                    .provider(ureq::tls::TlsProvider::NativeTls)
-                                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                                    .build(),
-                            )
-                            .build(),
-                    );
+                    let system_proxy = Matcher::from_system();
                     let mut api = Api {
-                        agent,
+                        catalog_agent: agent_for(API, &system_proxy),
+                        auth_agent: agent_for(TOKEN_URL, &system_proxy),
                         id,
                         secret,
                         path,
@@ -239,7 +251,7 @@ impl Api {
     }
 
     fn exchange(&self, callback: &Callback) -> Result<Token, ureq::Error> {
-        self.agent
+        self.auth_agent
             .post(TOKEN_URL)
             .header("Accept", "application/json")
             .send_form([
@@ -301,7 +313,7 @@ impl Api {
     }
 
     fn get_json(&self, url: &Url, header: &str) -> Result<Value, ureq::Error> {
-        self.agent
+        self.catalog_agent
             .get(url.as_str())
             .header("Accept", "application/json")
             .header("Authorization", header)
@@ -353,7 +365,7 @@ impl Api {
     }
 
     fn refresh(&self, refresh: &str) -> Result<Token, ureq::Error> {
-        self.agent
+        self.auth_agent
             .post(TOKEN_URL)
             .header("Accept", "application/json")
             .send_form([
@@ -368,7 +380,7 @@ impl Api {
 
     fn new_guest_token(&self) -> Result<Token, ureq::Error> {
         let credentials = STANDARD.encode(format!("{}:{}", self.id, self.secret).as_bytes());
-        self.agent
+        self.auth_agent
             .post(TOKEN_URL)
             .header("Accept", "application/json")
             .header("Authorization", format!("Basic {credentials}"))
@@ -399,7 +411,7 @@ impl Api {
             return;
         };
         let revoked = self
-            .agent
+            .catalog_agent
             .post(format!("{API}/disconnect"))
             .header(
                 "Authorization",

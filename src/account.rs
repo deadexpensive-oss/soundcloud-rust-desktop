@@ -12,14 +12,122 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 use windows_sys::Win32::{
-    Foundation::LocalFree,
-    Security::Cryptography::{
-        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    Foundation::{LocalFree, ERROR_CANCELLED},
+    Security::{
+        Credentials::{
+            CredUIPromptForCredentialsW, CREDUI_FLAGS_ALWAYS_SHOW_UI, CREDUI_FLAGS_DO_NOT_PERSIST,
+            CREDUI_FLAGS_GENERIC_CREDENTIALS, CREDUI_INFOW,
+        },
+        Cryptography::{
+            CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        },
     },
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
 };
 
 pub const REDIRECT: &str = "http://127.0.0.1:8765/callback";
+
+#[derive(Serialize, Deserialize)]
+pub struct Credentials {
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+impl Credentials {
+    pub fn configure(directory: &Path) -> io::Result<bool> {
+        let caption = wide("SoundCloud API setup");
+        let message = wide(
+            "Enter the application's Client ID as the user name and Client Secret as the password.",
+        );
+        let target = wide("Rust Desktop Player");
+        let info = CREDUI_INFOW {
+            cbSize: std::mem::size_of::<CREDUI_INFOW>() as u32,
+            hwndParent: null_mut(),
+            pszMessageText: message.as_ptr(),
+            pszCaptionText: caption.as_ptr(),
+            hbmBanner: null_mut(),
+        };
+        let mut id = [0u16; 514];
+        let mut secret = [0u16; 257];
+        // The buffers live through the synchronous dialog and are sized for the
+        // maximum input accepted by the generic credential dialog.
+        let status = unsafe {
+            CredUIPromptForCredentialsW(
+                &info,
+                target.as_ptr(),
+                null(),
+                0,
+                id.as_mut_ptr(),
+                id.len() as u32,
+                secret.as_mut_ptr(),
+                secret.len() as u32,
+                null_mut(),
+                CREDUI_FLAGS_GENERIC_CREDENTIALS
+                    | CREDUI_FLAGS_ALWAYS_SHOW_UI
+                    | CREDUI_FLAGS_DO_NOT_PERSIST,
+            )
+        };
+        let result = if status == 0 {
+            let credentials = Self {
+                client_id: from_wide(&id),
+                client_secret: from_wide(&secret),
+            }
+            .validated()
+            .ok_or_else(|| io::Error::other("Enter both SoundCloud API credentials."));
+            credentials
+                .and_then(|credentials| credentials.save(directory))
+                .map(|()| true)
+        } else if status == ERROR_CANCELLED {
+            Ok(false)
+        } else {
+            Err(io::Error::from_raw_os_error(status as i32))
+        };
+        secret.fill(0);
+        result
+    }
+
+    pub fn load(directory: &Path) -> Option<Self> {
+        let from_environment = std::env::var("SOUNDCLOUD_CLIENT_ID")
+            .ok()
+            .zip(std::env::var("SOUNDCLOUD_CLIENT_SECRET").ok())
+            .and_then(|(client_id, client_secret)| {
+                Self {
+                    client_id,
+                    client_secret,
+                }
+                .validated()
+            });
+        from_environment.or_else(|| {
+            let encrypted = fs::read(directory.join("api-credentials.dat")).ok()?;
+            let data = protect(&encrypted, false).ok()?;
+            serde_json::from_slice::<Self>(&data).ok()?.validated()
+        })
+    }
+
+    fn validated(mut self) -> Option<Self> {
+        self.client_id = self.client_id.trim().to_owned();
+        self.client_secret = self.client_secret.trim().to_owned();
+        (!self.client_id.is_empty() && !self.client_secret.is_empty()).then_some(self)
+    }
+
+    fn save(&self, directory: &Path) -> io::Result<()> {
+        fs::create_dir_all(directory)?;
+        let path = directory.join("api-credentials.dat");
+        let mut data = serde_json::to_vec(self)?;
+        let encrypted = protect(&data, true);
+        data.fill(0);
+        replace_encrypted(&path, encrypted?)
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn from_wide(buffer: &[u16]) -> String {
+    let length = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..length])
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Token {
@@ -58,10 +166,18 @@ impl Session {
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let encoded = serde_json::to_vec(self)?;
         let encrypted = protect(&encoded, true)?;
-        let temporary = path.with_extension("tmp");
-        fs::write(&temporary, encrypted)?;
-        fs::rename(temporary, path)
+        replace_encrypted(path, encrypted)
     }
+}
+
+fn replace_encrypted(path: &Path, data: Vec<u8>) -> io::Result<()> {
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&temporary, data)?;
+    let result = fs::rename(&temporary, path);
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
 }
 
 fn now() -> u64 {
@@ -246,7 +362,7 @@ fn read_callback(stream: &mut TcpStream) -> Option<Url> {
 
 fn html(stream: &mut TcpStream, status: &str, message: &str) {
     let page = format!(
-        "<!doctype html><meta charset=utf-8><title>SoundCloud Desktop</title><p>{message}</p>"
+        "<!doctype html><meta charset=utf-8><title>Rust Desktop Player</title><p>{message}</p>"
     );
     let _ = write!(
         stream,
