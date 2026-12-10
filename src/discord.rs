@@ -10,6 +10,7 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use url::Url;
 use windows_sys::Win32::{
     Storage::FileSystem::SECURITY_IDENTIFICATION,
     System::Pipes::{PeekNamedPipe, SetNamedPipeHandleState, PIPE_NOWAIT},
@@ -43,7 +44,10 @@ struct Update {
 struct Track {
     title: String,
     artist: String,
-    start: u64,
+    artwork: Option<String>,
+    #[serde(default)]
+    paused: bool,
+    start: Option<u64>,
     end: Option<u64>,
 }
 
@@ -110,6 +114,23 @@ fn activity_text(value: &str) -> String {
         .collect()
 }
 
+fn artwork_url(value: &str) -> Option<Url> {
+    let mut url = Url::parse(value).ok()?;
+    if url.scheme() != "https"
+        || !url
+            .host_str()
+            .is_some_and(|host| host.ends_with(".sndcdn.com"))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    (url.as_str().len() <= 313).then_some(url)
+}
+
 fn parse_update(body: &[u8]) -> Result<Option<Activity>, ()> {
     if body.len() > 4096 {
         return Err(());
@@ -119,21 +140,36 @@ fn parse_update(body: &[u8]) -> Result<Option<Activity>, ()> {
         return Ok(None);
     };
     let application_id = update.application_id.filter(|id| valid_id(id)).ok_or(())?;
-    let mut timestamps = json!({ "start": track.start });
-    if let Some(end) = track.end.filter(|end| *end > track.start) {
-        timestamps["end"] = json!(end);
-    }
-    let details = activity_text(&track.title);
-    let state = activity_text(&track.artist);
-    if details.is_empty() || state.is_empty() {
+    let title = activity_text(&track.title);
+    let artist = activity_text(&track.artist);
+    if title.is_empty() || artist.is_empty() {
         return Err(());
+    }
+    let (details, state) = if track.paused {
+        (
+            activity_text(&format!("⏸ {title}")),
+            activity_text(&format!("На паузе · {artist}")),
+        )
+    } else {
+        (title, artist)
+    };
+    let mut data = json!({
+        "type": 2, "status_display_type": 2, "details": details, "state": state,
+    });
+    if !track.paused {
+        if let Some(start) = track.start {
+            data["timestamps"] = json!({ "start": start });
+            if let Some(end) = track.end.filter(|end| *end > start) {
+                data["timestamps"]["end"] = json!(end);
+            }
+        }
+    }
+    if let Some(artwork) = track.artwork.as_deref().and_then(artwork_url) {
+        data["assets"] = json!({ "large_image": artwork.as_str() });
     }
     Ok(Some(Activity {
         application_id,
-        data: json!({
-            "type": 2, "status_display_type": 2, "details": details, "state": state,
-            "timestamps": timestamps,
-        }),
+        data,
     }))
 }
 
@@ -409,18 +445,28 @@ mod tests {
                 .write_frame(1, br#"{"cmd":"DISPATCH","evt":"READY"}"#)
                 .unwrap();
 
-            for expected in [Some("Песня"), None] {
+            for expected in [Some(false), Some(true), None] {
                 let (opcode, payload) = read_test_frame(&mut server.pipe);
                 assert_eq!(opcode, 1);
                 let message: Value = serde_json::from_slice(&payload).unwrap();
                 assert_eq!(message["cmd"], "SET_ACTIVITY");
-                if let Some(title) = expected {
+                if let Some(paused) = expected {
                     let activity = &message["args"]["activity"];
                     assert_eq!(activity["type"], 2);
                     assert_eq!(activity["status_display_type"], 2);
-                    assert_eq!(activity["details"], title);
-                    assert_eq!(activity["state"], "Исполнитель");
-                    assert_eq!(activity["timestamps"]["end"], 180);
+                    assert_eq!(
+                        activity["assets"]["large_image"],
+                        "https://i1.sndcdn.com/cover.jpg"
+                    );
+                    if paused {
+                        assert_eq!(activity["details"], "⏸ Песня");
+                        assert_eq!(activity["state"], "На паузе · Исполнитель");
+                        assert!(activity.get("timestamps").is_none());
+                    } else {
+                        assert_eq!(activity["details"], "Песня");
+                        assert_eq!(activity["state"], "Исполнитель");
+                        assert_eq!(activity["timestamps"]["end"], 180);
+                    }
                 } else {
                     assert!(message["args"]["activity"].is_null());
                 }
@@ -435,15 +481,28 @@ mod tests {
             }
         });
 
-        let update = json!({
-            "application_id": id, "track": {"title": "Песня", "artist": "Исполнитель", "start": 60, "end": 180}
-        });
-        let activity = parse_update(update.to_string().as_bytes())
-            .unwrap()
-            .unwrap();
         let mut client = Client::open_pipe(&path, id, Instant::now() + IO_TIMEOUT).unwrap();
-        client.activity(Some(&activity.data)).unwrap();
+        for paused in [false, true] {
+            let update = json!({
+                "application_id": id, "track": {
+                    "title": "Песня", "artist": "Исполнитель", "start": 60, "end": 180,
+                    "paused": paused, "artwork": "https://i1.sndcdn.com/cover.jpg?token=test#image"
+                }
+            });
+            let activity = parse_update(update.to_string().as_bytes())
+                .unwrap()
+                .unwrap();
+            client.activity(Some(&activity.data)).unwrap();
+        }
         client.activity(None).unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn limits_rpc_artwork_to_public_soundcloud_cdn_urls() {
+        assert!(artwork_url("http://i1.sndcdn.com/cover.jpg").is_none());
+        assert!(artwork_url("https://i1.sndcdn.com.example.com/cover.jpg").is_none());
+        assert!(artwork_url("https://user:pass@i1.sndcdn.com/cover.jpg").is_none());
+        assert!(artwork_url("https://i1.sndcdn.com:9999/cover.jpg").is_none());
     }
 }

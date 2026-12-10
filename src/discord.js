@@ -18,7 +18,7 @@ try {
 }
 
 function sendDiscordActivity(track) {
-  const id = discordSettings?.enabled ? discordSettings.id || defaultDiscordId : '';
+  const id = discordSettings?.enabled === false ? '' : defaultDiscordId || discordSettings?.id || '';
   if (!id) track = null;
   if (!track && !lastDiscordState) return;
   const body = JSON.stringify({ application_id: id || null, track });
@@ -31,14 +31,15 @@ function sendDiscordActivity(track) {
 
 function refreshDiscordActivity() {
   const track = playback.queue[playback.index];
-  if (!track || track.private || !playback.ready || audio.paused || audio.ended || audio.readyState < 2) {
+  if (!track || track.private || !playback.ready || audio.ended || audio.readyState < 1) {
     sendDiscordActivity(null);
     return;
   }
-  const start = Math.round(Date.now() / 1000 - audio.currentTime);
-  const end = Number.isFinite(audio.duration) && audio.duration > 0
+  const paused = audio.paused;
+  const start = paused ? null : Math.round(Date.now() / 1000 - audio.currentTime);
+  const end = start !== null && Number.isFinite(audio.duration) && audio.duration > 0
     ? start + Math.ceil(audio.duration) : null;
-  sendDiscordActivity({ title: track.title, artist: track.artist, start, end });
+  sendDiscordActivity({ title: track.title, artist: track.artist, artwork: track.artwork, paused, start, end });
 }
 
 function clearDiscordActivity() {
@@ -55,7 +56,7 @@ document.addEventListener('DOMContentLoaded', () => {
   fetch('/discord/presence').then(response => response.json()).then(data => {
     if (discordClientId.test(data.application_id)) {
       defaultDiscordId = data.application_id;
-      input.placeholder = defaultDiscordId;
+      input.hidden = input.disabled = $('#discord-id-label').hidden = $('#discord-portal').hidden = true;
       refreshDiscordActivity();
     }
   }).catch(() => {});
@@ -69,8 +70,10 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#discord-cancel').onclick = () => dialog.close();
   dialog.querySelector('form').onsubmit = event => {
     event.preventDefault();
-    const id = input.value.trim();
-    const valid = id ? discordClientId.test(id) && BigInt(id) <= 18446744073709551615n : !enabled.checked || defaultDiscordId;
+    const id = defaultDiscordId ? discordSettings?.id || '' : input.value.trim();
+    const valid = defaultDiscordId || (id
+      ? discordClientId.test(id) && BigInt(id) <= 18446744073709551615n
+      : !enabled.checked);
     if (!valid) {
       message.textContent = 'Укажите Application ID из Discord Developer Portal.';
       message.hidden = false;

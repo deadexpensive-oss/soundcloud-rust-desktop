@@ -221,7 +221,9 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   audio.addEventListener('pause', () => {
     updatePlayButton();
-    clearDiscordActivity();
+    clearTimeout(discordSeekTimer);
+    discordSeekTimer = undefined;
+    refreshDiscordActivity();
   });
   audio.addEventListener('timeupdate', playbackPosition);
   audio.addEventListener('durationchange', playbackPosition);
