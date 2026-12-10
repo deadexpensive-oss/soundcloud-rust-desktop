@@ -3,8 +3,65 @@
 const audio = document.querySelector('#audio-output');
 const playback = {
   queue: [], index: -1, controller: null, hls: null, ready: false, fromAccount: false,
+  shuffle: false, repeat: 'off', shuffledQueue: null, shuffledOrder: [],
 };
+const repeatModes = ['off', 'all', 'one'];
+const repeatLabels = {
+  off: 'Повтор выключен',
+  all: 'Повтор всей очереди',
+  one: 'Повтор одного трека',
+};
+const playbackModesKey = 'soundcloud-playback-modes';
 let hlsLibrary;
+
+function shuffleItems(items) {
+  const shuffled = [...items];
+  for (let index = shuffled.length - 1; index > 0; index--) {
+    const other = Math.floor(Math.random() * (index + 1));
+    [shuffled[index], shuffled[other]] = [shuffled[other], shuffled[index]];
+  }
+  return shuffled;
+}
+
+function playbackOrder() {
+  const { queue } = playback;
+  if (!playback.shuffle) return queue;
+  if (playback.shuffledQueue !== queue) {
+    const current = queue[playback.index];
+    playback.shuffledQueue = queue;
+    playback.shuffledOrder = current ? [current] : [];
+  }
+  const queueTracks = new Set(queue);
+  const order = playback.shuffledOrder.filter(track => queueTracks.has(track));
+  const ordered = new Set(order);
+  const added = queue.filter(track => !ordered.has(track));
+  if (added.length || order.length !== playback.shuffledOrder.length) {
+    playback.shuffledOrder = [...order, ...shuffleItems(added)];
+  }
+  return playback.shuffledOrder;
+}
+
+function renderPlaybackModes() {
+  const shuffle = $('#shuffle');
+  shuffle.setAttribute('aria-pressed', String(playback.shuffle));
+  shuffle.title = playback.shuffle ? 'Перемешивание включено' : 'Перемешать очередь';
+  const repeat = $('#repeat');
+  repeat.setAttribute('aria-pressed', String(playback.repeat !== 'off'));
+  repeat.setAttribute('aria-label', repeatLabels[playback.repeat]);
+  repeat.title = repeatLabels[playback.repeat];
+  $('#repeat-one').hidden = playback.repeat !== 'one';
+  updateQueueButtons();
+}
+
+function savePlaybackModes() {
+  try {
+    localStorage.setItem(playbackModesKey, JSON.stringify({
+      shuffle: playback.shuffle, repeat: playback.repeat,
+    }));
+  } catch {
+    // Keep the selected modes for this session.
+  }
+}
 
 function hlsDecoder() {
   if (!hlsLibrary) {
@@ -48,6 +105,8 @@ function stopPlayback() {
   playback.queue = [];
   playback.index = -1;
   playback.fromAccount = false;
+  playback.shuffledQueue = null;
+  playback.shuffledOrder = [];
   $('#now-playing').hidden = true;
   document.body.classList.remove('has-player');
   stopWave();
@@ -73,9 +132,11 @@ function updatePlayButton() {
 }
 
 function updateQueueButtons() {
-  $('#previous').disabled = playback.index <= 0;
-  const hasNext = playback.index + 1 < playback.queue.length;
-  $('#next').disabled = !hasNext && !canRefillWave(wave);
+  const order = playbackOrder();
+  const position = order.indexOf(playback.queue[playback.index]);
+  const wrap = playback.repeat === 'all' && order.length > 0;
+  $('#previous').disabled = position <= 0 && !wrap;
+  $('#next').disabled = !order[position + 1] && !wrap && !canRefillWave(wave);
 }
 
 function showPlayingTrack(track) {
@@ -98,14 +159,34 @@ function showPlayingTrack(track) {
   else updatePlaybackHighlight();
 }
 
-async function advancePlayback() {
+async function advancePlayback(direction = 1, allowWrap = true) {
   const session = wave;
   const { queue, controller } = playback;
   const current = playback.index;
-  const next = current + 1;
-  if (next >= queue.length && canRefillWave(session)) await extendWave(session);
-  if (wave === session && playback.queue === queue && playback.controller === controller
-    && playback.index === current && next < queue.length) await playAt(next);
+  const track = queue[current];
+  let order = playbackOrder();
+  if (direction === 1 && !order[order.indexOf(track) + 1]
+    && (playback.repeat !== 'all' || !order.length) && canRefillWave(session)) {
+    await extendWave(session);
+    if (wave !== session || playback.queue !== queue || playback.controller !== controller
+      || playback.index !== current) return;
+    order = playbackOrder();
+  }
+  const adjacent = order[order.indexOf(track) + direction];
+  const next = adjacent || (allowWrap && playback.repeat === 'all'
+    ? order[direction > 0 ? 0 : order.length - 1] : null);
+  if (!next) return;
+  if (next === track) await restartCurrentTrack();
+  else await playAt(queue.indexOf(next));
+}
+
+async function restartCurrentTrack() {
+  if (playback.ready && playback.controller && audio.readyState > 0) {
+    audio.currentTime = 0;
+    await tryPlay(playback.controller.signal);
+  } else {
+    await playAt(playback.index);
+  }
 }
 
 async function tryPlay(signal) {
@@ -148,6 +229,10 @@ async function playAt(index) {
         playbackFailed(signal, 'В плейлисте нет доступных полных треков.', false);
         return;
       }
+      if (playback.shuffle) {
+        const order = playbackOrder();
+        order.splice(order.indexOf(track), 1, tracks[0], ...shuffleItems(tracks.slice(1)));
+      }
       playback.queue.splice(index, 1, ...tracks);
       await playAt(index);
       return;
@@ -176,7 +261,7 @@ async function playAt(index) {
   } catch (error) {
     if (signal.aborted) return;
     playbackFailed(signal, error.message || 'Не удалось получить аудиопоток.', error.status !== 422);
-    if (wave && error.status === 422) await advancePlayback();
+    if (wave && error.status === 422) await advancePlayback(1, false);
   }
 }
 
@@ -185,6 +270,9 @@ document.addEventListener('DOMContentLoaded', () => {
   try {
     const saved = localStorage.getItem('soundcloud-volume');
     if (saved !== null && Number.isFinite(Number(saved))) volume.value = saved;
+    const modes = JSON.parse(localStorage.getItem(playbackModesKey) || 'null');
+    playback.shuffle = modes?.shuffle === true;
+    if (repeatModes.includes(modes?.repeat)) playback.repeat = modes.repeat;
   } catch {
     // Playback still works with the default volume.
   }
@@ -196,8 +284,22 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#seek').oninput = event => {
     if (playback.ready && Number.isFinite(audio.duration)) audio.currentTime = Number(event.target.value);
   };
-  $('#previous').onclick = () => playAt(playback.index - 1);
-  $('#next').onclick = advancePlayback;
+  $('#shuffle').onclick = () => {
+    playback.shuffle = !playback.shuffle;
+    playback.shuffledQueue = null;
+    playback.shuffledOrder = [];
+    savePlaybackModes();
+    renderPlaybackModes();
+    if (view.name === 'wave') render(true);
+  };
+  $('#repeat').onclick = () => {
+    playback.repeat = repeatModes[(repeatModes.indexOf(playback.repeat) + 1) % repeatModes.length];
+    savePlaybackModes();
+    renderPlaybackModes();
+  };
+  renderPlaybackModes();
+  $('#previous').onclick = () => advancePlayback(-1);
+  $('#next').onclick = () => advancePlayback();
   $('#toggle-play').onclick = () => {
     if (!playback.ready) playAt(playback.index);
     else if (audio.paused) tryPlay(playback.controller.signal);
@@ -207,7 +309,10 @@ document.addEventListener('DOMContentLoaded', () => {
   audio.addEventListener('play', () => {
     updatePlayButton();
     playbackStatus('');
-    if (canRefillWave(wave) && playback.queue.length - playback.index <= 2) extendWave(wave);
+    if (playback.repeat === 'off' && canRefillWave(wave)) {
+      const order = playbackOrder();
+      if (order.length - order.indexOf(playback.queue[playback.index]) <= 2) extendWave(wave);
+    }
   });
   audio.addEventListener('playing', () => {
     if (!discordSeekTimer) refreshDiscordActivity();
@@ -231,8 +336,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (playback.ready && audio.error) playbackFailed(playback.controller.signal, 'Не удалось воспроизвести поток SoundCloud.');
   });
   audio.addEventListener('ended', () => {
-    clearDiscordActivity();
     updatePlayButton();
+    if (playback.repeat === 'one') {
+      restartCurrentTrack();
+      return;
+    }
+    clearDiscordActivity();
     advancePlayback();
   });
 });

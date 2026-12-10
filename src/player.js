@@ -214,7 +214,12 @@ function listedTracks() {
   switch (view.name) {
     case 'discover': return cache.get(view.genre) || [];
     case 'account': return account.tracks;
-    case 'wave': return wave?.queue.slice(Math.max(0, playback.index - 3), playback.index + 25) || [];
+    case 'wave': {
+      if (!wave) return [];
+      const order = playbackOrder();
+      const position = order.indexOf(playback.queue[playback.index]);
+      return order.slice(Math.max(0, position - 3), position + 25);
+    }
     case 'favorites': return library.favorites;
     case 'playlists': return selectedPlaylist()?.tracks || [];
     case 'search': return view.results;

@@ -34,15 +34,6 @@ function canRefillWave(session) {
   return Boolean(session && (session.refill || session.sources.length || session.seedIndex < session.queue.length));
 }
 
-function shuffleWave(items) {
-  const shuffled = [...items];
-  for (let index = shuffled.length - 1; index > 0; index--) {
-    const other = Math.floor(Math.random() * (index + 1));
-    [shuffled[index], shuffled[other]] = [shuffled[other], shuffled[index]];
-  }
-  return shuffled;
-}
-
 function readWaveHistory() {
   try {
     const saved = JSON.parse(localStorage.getItem(waveHistoryKey) || 'null');
@@ -92,7 +83,7 @@ function waveMessage() {
 
 async function playlistSeeds(section, signal) {
   const { playlists } = await libraryPage(section, signal);
-  for (const list of shuffleWave(playlists.filter(item => item.count !== 0)).slice(0, 3)) {
+  for (const list of shuffleItems(playlists.filter(item => item.count !== 0)).slice(0, 3)) {
     signal.throwIfAborted();
     const data = await libraryPage('playlist', signal, list.urn).catch(error => {
       if (error.status === 404) return { tracks: [] };
@@ -127,8 +118,8 @@ async function startWave() {
       playlistSeeds('liked-playlists', signal),
     ]);
     signal.throwIfAborted();
-    const groups = shuffleWave([likes, own, saved].map(tracks =>
-      shuffleWave(tracks.map(normalizeTrack).filter(track => track?.urn))));
+    const groups = shuffleItems([likes, own, saved].map(tracks =>
+      shuffleItems(tracks.map(normalizeTrack).filter(track => track?.urn))));
     for (const track of groups.flat()) rememberWaveTrack(session, track);
     const seedCount = Math.max(...groups.map(group => group.length));
     for (let index = 0; index < seedCount; index++) {
@@ -210,7 +201,7 @@ function extendWave(session) {
     if (session.controller.signal.aborted) return;
     updateQueueButtons();
     if (view.name === 'wave') render(true);
-    else if (session.message && playback.index + 1 >= session.queue.length && audio.ended) {
+    else if (session.message && audio.ended && playbackOrder().at(-1) === playback.queue[playback.index]) {
       playbackStatus(session.message);
     }
   });
@@ -253,7 +244,7 @@ async function collectWaveBatch(session) {
         if (!session.recentSongs.has(key)) hasNewSongs = true;
         batch.push(track);
       }
-      if (batch.length) batches.push(shuffleWave(batch));
+      if (batch.length) batches.push(shuffleItems(batch));
     }
     if (!batches.length) session.message = 'SoundCloud пока не нашёл новых полных треков для волны.';
   } catch (error) {

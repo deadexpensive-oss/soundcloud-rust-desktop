@@ -78,6 +78,9 @@ h2 { margin: 0 0 16px; }
 .playing-meta span { font-size: 13px; color: var(--muted); }
 .transport { display: flex; align-items: center; gap: 6px; }
 .transport button { display: grid; place-items: center; width: 33px; height: 34px; padding: 0; }
+.transport .playback-mode { font-size: 19px; line-height: 1; color: var(--muted); }
+.transport .playback-mode[aria-pressed="true"] { color: var(--accent); background: #32241e; border-color: #664331; }
+.transport sup { font-size: 10px; margin-left: 1px; }
 #toggle-play { width: 42px; height: 42px; border-radius: 50%; }
 .seek-group, .volume, .player-end { display: flex; align-items: center; gap: 9px; }
 .seek-group { min-width: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -108,6 +111,8 @@ dialog input, dialog select { width: 100%; }
   .nav { width: auto; padding: 7px 8px; gap: 4px; }
   main { padding-top: 15px; }
   .track { gap: 5px; }
+}
+@media (max-width: 760px) {
   .player-bar { grid-template-columns: minmax(0, 1fr) auto; row-gap: 8px; }
   .seek-group { grid-column: 1; }
   .player-end { grid-column: 2; justify-content: flex-end; }
