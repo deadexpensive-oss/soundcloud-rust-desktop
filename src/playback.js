@@ -32,6 +32,7 @@ function playbackStatus(message) {
 }
 
 function releaseAudio() {
+  clearDiscordActivity();
   playback.controller?.abort();
   playback.hls?.destroy();
   playback.controller = null;
@@ -208,13 +209,27 @@ document.addEventListener('DOMContentLoaded', () => {
     playbackStatus('');
     if (canRefillWave(wave) && playback.queue.length - playback.index <= 2) extendWave(wave);
   });
-  audio.addEventListener('pause', updatePlayButton);
+  audio.addEventListener('playing', () => {
+    if (!discordSeekTimer) refreshDiscordActivity();
+  });
+  audio.addEventListener('seeked', () => {
+    clearTimeout(discordSeekTimer);
+    discordSeekTimer = setTimeout(() => {
+      discordSeekTimer = undefined;
+      refreshDiscordActivity();
+    }, 300);
+  });
+  audio.addEventListener('pause', () => {
+    updatePlayButton();
+    clearDiscordActivity();
+  });
   audio.addEventListener('timeupdate', playbackPosition);
   audio.addEventListener('durationchange', playbackPosition);
   audio.addEventListener('error', () => {
     if (playback.ready && audio.error) playbackFailed(playback.controller.signal, 'Не удалось воспроизвести поток SoundCloud.');
   });
   audio.addEventListener('ended', () => {
+    clearDiscordActivity();
     updatePlayButton();
     advancePlayback();
   });

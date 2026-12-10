@@ -94,6 +94,10 @@ dialog::backdrop { background: #09090bb8; }
 dialog label { display: block; margin: 10px 0 6px; }
 dialog input, dialog select { width: 100%; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+#discord-portal { display: inline-block; margin-top: 8px; color: var(--accent); }
+#discord-toggle { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
+#discord-enabled { width: auto; margin: 0; accent-color: var(--accent); }
+#discord-message { color: #ffad95; }
 #more-soundcloud-playlists { margin-top: 8px; }
 #playlist-result { color: var(--accent); margin: 12px 0; }
 @media (max-width: 680px) {

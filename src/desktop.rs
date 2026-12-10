@@ -1,4 +1,4 @@
-use crate::catalog::Catalog;
+use crate::{catalog::Catalog, discord::Presence};
 use std::{error::Error, ffi::c_void, io, path::PathBuf};
 use tao::{
     dpi::LogicalSize,
@@ -12,6 +12,7 @@ use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 const HOME: &str = "http://player.localhost/";
 const API_HELP: &str =
     "https://help.soundcloud.com/hc/en-us/articles/115003446727-SoundCloud-Public-APIs";
+const DISCORD_PORTAL: &str = "https://discord.com/developers/applications";
 const CONTENT_POLICY: &str = concat!(
     "default-src 'none'; script-src 'self'; style-src 'self'; ",
     "img-src 'self' https://*.sndcdn.com; ",
@@ -52,9 +53,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .build(&event_loop)?;
 
     let catalog = Catalog::open(profile.clone())?;
+    let (presence, worker) = Presence::start()?;
+    let mut presence_worker = Some(worker);
+    let presence_protocol = presence.clone();
     let mut context = WebContext::new(Some(profile.join("WebView2")));
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_asynchronous_custom_protocol("player".into(), move |_, request, responder| {
+            if request.uri().path() == "/discord/presence" {
+                presence_protocol.handle(&request, responder);
+                return;
+            }
             if request.uri().path().starts_with("/api/") {
                 catalog.handle(&request, responder);
                 return;
@@ -81,6 +89,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     "text/javascript; charset=utf-8",
                     include_bytes!("playback.js").as_slice(),
                 ),
+                "/discord.js" => (
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("discord.js").as_slice(),
+                ),
                 "/wave.js" => (
                     "text/javascript; charset=utf-8",
                     include_bytes!("wave.js").as_slice(),
@@ -104,7 +116,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .with_clipboard(true)
         .with_navigation_handler(|address| address == HOME)
         .with_new_window_req_handler(|address, _| {
-            if address == API_HELP || is_soundcloud_source(&address) {
+            if address == API_HELP || address == DISCORD_PORTAL || is_soundcloud_source(&address) {
                 crate::account::open_browser(&address);
             }
             NewWindowResponse::Deny
@@ -118,7 +130,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } => *flow = ControlFlow::Exit,
+            } => {
+                presence.close();
+                if let Some(worker) = presence_worker.take() {
+                    let _ = worker.join();
+                }
+                *flow = ControlFlow::Exit;
+            }
             _ => {}
         }
     })

@@ -9,6 +9,8 @@ mod account;
 mod catalog;
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod discord;
 
 #[cfg(windows)]
 fn main() {
