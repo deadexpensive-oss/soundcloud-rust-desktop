@@ -25,7 +25,7 @@ SoundCloud выдаёт Client ID и Client Secret зарегистрирова�
 
 ## Discord Rich Presence
 
-Сборка с Application ID проекта включает RPC автоматически. Чтобы задать ID при сборке, установите переменную `RUST_PLAYER_DISCORD_APPLICATION_ID` перед запуском Cargo. В сборке из исходников без этого параметра можно указать публичный **Application ID** в меню «Discord RPC». Он доступен в разделе **General Information** вашего приложения в [Discord Developer Portal](https://discord.com/developers/applications).
+RPC включается автоматически с Discord Application ID проекта. Для собственной сборки можно переопределить ID через переменную `RUST_PLAYER_DISCORD_APPLICATION_ID` перед запуском Cargo.
 
 Запустите настольный Discord и включите показ текущей активности в его настройках. В профиле будут видны название публичного трека, исполнитель, обложка и прогресс. На паузе карточка сохраняется с пометкой «На паузе». Отключить публикацию можно в меню «Discord RPC».
 

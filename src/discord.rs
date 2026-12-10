@@ -22,7 +22,7 @@ use crate::desktop::response;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECT_INTERVAL: Duration = Duration::from_secs(5);
 const FRAME_LIMIT: usize = 64 * 1024;
-const DEFAULT_APPLICATION_ID: Option<&str> = option_env!("RUST_PLAYER_DISCORD_APPLICATION_ID");
+const PROJECT_APPLICATION_ID: &str = "1580721414401564985";
 
 #[derive(Clone)]
 pub(crate) struct Presence {
@@ -73,7 +73,8 @@ impl Presence {
         let (status, data) = match *request.method() {
             wry::http::Method::GET => (
                 200,
-                json!({ "application_id": DEFAULT_APPLICATION_ID.filter(|id| valid_id(id)) }),
+                json!({ "application_id": option_env!("RUST_PLAYER_DISCORD_APPLICATION_ID")
+                    .filter(|id| valid_id(id)).unwrap_or(PROJECT_APPLICATION_ID) }),
             ),
             wry::http::Method::POST => match parse_update(request.body()) {
                 Ok(activity) => match self.commands.send(Command::Set(activity)) {
