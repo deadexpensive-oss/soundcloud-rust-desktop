@@ -1,6 +1,8 @@
 'use strict';
 
 let wave = null;
+const waveHistoryKey = 'soundcloud-wave-history';
+const waveHistoryLimit = 150;
 const versionLabel = /\b(?:remix|rework|remaster(?:ed)?|edit|(?:sped|speed)[ -]?up|slowed|reverb|nightcore|cover|instrumental|acoustic|live|demo|mashup|lyrics?|official (?:audio|video)|(?:original|extended) mix|feat|ft)\b|ремикс|перезалив|спид[ -]?ап|замедленн|ускоренн/iu;
 const trailingVersion = /\s+(?:sped[ -]?up|speed[ -]?up|slowed(?:\s*(?:\+|&|and)\s*reverb)?|nightcore|remix|remaster(?:ed)?|перезалив|спид[ -]?ап)$/iu;
 
@@ -32,6 +34,40 @@ function canRefillWave(session) {
   return Boolean(session && (session.refill || session.sources.length || session.seedIndex < session.queue.length));
 }
 
+function shuffleWave(items) {
+  const shuffled = [...items];
+  for (let index = shuffled.length - 1; index > 0; index--) {
+    const other = Math.floor(Math.random() * (index + 1));
+    [shuffled[index], shuffled[other]] = [shuffled[other], shuffled[index]];
+  }
+  return shuffled;
+}
+
+function readWaveHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(waveHistoryKey) || 'null');
+    return {
+      songs: Array.isArray(saved?.songs) ? saved.songs.filter(song => typeof song === 'string').slice(-waveHistoryLimit) : [],
+      opener: typeof saved?.opener === 'string' ? saved.opener : '',
+    };
+  } catch {
+    return { songs: [], opener: '' };
+  }
+}
+
+function saveWaveHistory(session, tracks, opening) {
+  const songs = new Set(tracks.filter(track => !track.private).map(songKey));
+  if (!songs.size) return;
+  const history = session.history;
+  history.songs = [...history.songs.filter(song => !songs.has(song)), ...songs].slice(-waveHistoryLimit);
+  if (opening && !tracks[0].private) history.opener = songKey(tracks[0]);
+  try {
+    localStorage.setItem(waveHistoryKey, JSON.stringify(history));
+  } catch {
+    // The current wave can still play when local storage is unavailable.
+  }
+}
+
 function showWave() {
   beginTask();
   view.name = 'wave';
@@ -56,7 +92,7 @@ function waveMessage() {
 
 async function playlistSeeds(section, signal) {
   const { playlists } = await libraryPage(section, signal);
-  for (const list of playlists.filter(item => item.count !== 0).slice(0, 3)) {
+  for (const list of shuffleWave(playlists.filter(item => item.count !== 0)).slice(0, 3)) {
     signal.throwIfAborted();
     const data = await libraryPage('playlist', signal, list.urn).catch(error => {
       if (error.status === 404) return { tracks: [] };
@@ -73,9 +109,11 @@ async function startWave() {
     return;
   }
   stopPlayback();
+  const history = readWaveHistory();
   const session = {
     controller: new AbortController(), sources: [], seeded: new Set(), seedIndex: 0,
     seenUrns: new Set(), seenSongs: new Set(), queue: [], refill: null, busy: true, message: '',
+    history, recentSongs: new Set(history.songs),
   };
   wave = session;
   playback.queue = session.queue;
@@ -89,7 +127,8 @@ async function startWave() {
       playlistSeeds('liked-playlists', signal),
     ]);
     signal.throwIfAborted();
-    const groups = [likes, own, saved].map(tracks => tracks.map(normalizeTrack).filter(track => track?.urn));
+    const groups = shuffleWave([likes, own, saved].map(tracks =>
+      shuffleWave(tracks.map(normalizeTrack).filter(track => track?.urn))));
     for (const track of groups.flat()) rememberWaveTrack(session, track);
     const seedCount = Math.max(...groups.map(group => group.length));
     for (let index = 0; index < seedCount; index++) {
@@ -127,16 +166,25 @@ function nextWaveSource(session) {
 }
 
 function addWaveBatch(session, batches) {
-  const candidates = [];
+  const ordered = [];
   const max = Math.max(0, ...batches.map(batch => batch.length));
   for (let index = 0; index < max; index++) {
     for (const batch of batches) {
-      if (batch[index]) candidates.push(batch[index]);
+      if (batch[index]) ordered.push(batch[index]);
     }
+  }
+
+  const fresh = ordered.filter(track => !session.recentSongs.has(songKey(track)));
+  const candidates = fresh.length ? fresh : ordered;
+  const opening = session.queue.length === 0;
+  if (opening && candidates.length > 1) {
+    const previous = candidates.findIndex(track => songKey(track) === session.history.opener);
+    if (previous >= 0) candidates.push(...candidates.splice(previous, 1));
   }
 
   const recentArtists = session.queue.slice(-3).map(artistKey);
   const artistCounts = new Map();
+  const accepted = [];
   while (candidates.length) {
     const eligible = track => (artistCounts.get(artistKey(track)) || 0) < 2;
     let index = candidates.findIndex(track => eligible(track) && !recentArtists.includes(artistKey(track)));
@@ -148,8 +196,10 @@ function addWaveBatch(session, batches) {
     recentArtists.push(artist);
     if (recentArtists.length > 3) recentArtists.shift();
     rememberWaveTrack(session, track);
-    session.queue.push(track);
+    accepted.push(track);
   }
+  session.queue.push(...accepted);
+  saveWaveHistory(session, accepted, opening);
 }
 
 function extendWave(session) {
@@ -175,8 +225,9 @@ async function collectWaveBatch(session) {
   const batches = [];
   const songKeys = new Set();
   const urns = new Set();
+  let hasNewSongs = false;
   try {
-    for (let request = 0; request < 3 || !batches.length; request++) {
+    for (let request = 0; request < 3 || !batches.length || (request < 6 && !hasNewSongs); request++) {
       const source = nextWaveSource(session);
       if (!source) break;
       const query = new URLSearchParams({ urn: source.urn });
@@ -199,9 +250,10 @@ async function collectWaveBatch(session) {
           || session.seenSongs.has(key) || songKeys.has(key)) continue;
         if (track.urn) urns.add(track.urn);
         songKeys.add(key);
+        if (!session.recentSongs.has(key)) hasNewSongs = true;
         batch.push(track);
       }
-      if (batch.length) batches.push(batch);
+      if (batch.length) batches.push(shuffleWave(batch));
     }
     if (!batches.length) session.message = 'SoundCloud пока не нашёл новых полных треков для волны.';
   } catch (error) {
