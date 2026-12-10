@@ -23,7 +23,7 @@ const account = {
   tracks: [], playlists: [], next: null, selected: null, error: '', busy: false, loginUrl: '',
 };
 let catalogConfigured = false;
-let trackForDialog;
+let playlistPicker;
 
 function soundUrl(value) {
   try {
@@ -135,6 +135,7 @@ async function collectionTracks(key, signal) {
 
 function beginTask() {
   view.task?.abort();
+  $('#playlist-result').hidden = true;
   view.task = new AbortController();
   return view.task.signal;
 }
@@ -213,6 +214,7 @@ function listedTracks() {
   switch (view.name) {
     case 'discover': return cache.get(view.genre) || [];
     case 'account': return account.tracks;
+    case 'wave': return wave?.queue.slice(Math.max(0, playback.index - 3), playback.index + 25) || [];
     case 'favorites': return library.favorites;
     case 'playlists': return selectedPlaylist()?.tracks || [];
     case 'search': return view.results;
@@ -331,6 +333,11 @@ function trackRow(track, tracks, index) {
   text.append(title, artist);
   play.append(cover, text);
   play.onclick = () => {
+    if (view.name === 'wave') {
+      playAt(playback.queue.indexOf(track));
+      return;
+    }
+    stopWave();
     playback.fromAccount = view.name === 'account';
     playback.queue = [...tracks];
     playAt(index);
@@ -343,11 +350,10 @@ function trackRow(track, tracks, index) {
   like.disabled = track.private;
   if (track.private) like.title = 'Приватный трек остаётся в библиотеке SoundCloud';
   const inPlaylist = view.name === 'playlists';
-  const more = action(inPlaylist ? '−' : '+', inPlaylist ? 'Удалить из плейлиста' : 'Добавить в плейлист');
-  more.disabled = track.private;
+  const more = action(inPlaylist ? '−' : '+', inPlaylist ? 'Удалить из плейлиста на ПК' : 'Добавить в плейлист SoundCloud');
   more.onclick = () => {
     if (!inPlaylist) {
-      openPlaylistDialog(track);
+      openSoundCloudPlaylist(track);
       return;
     }
     const playlist = selectedPlaylist();
@@ -368,6 +374,7 @@ function render(keepFocus = false) {
   const playlists = view.name === 'playlists';
   const search = view.name === 'search';
   const myAccount = view.name === 'account';
+  const myWave = view.name === 'wave';
   for (const item of document.querySelectorAll('[data-view]')) {
     if (item.dataset.view === view.name) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
@@ -377,24 +384,30 @@ function render(keepFocus = false) {
   for (const button of document.querySelectorAll('[data-collection]')) {
     button.setAttribute('aria-pressed', String(button.dataset.collection === view.genre));
   }
-  $('#new-playlist').hidden = !playlists;
+  const waveButton = $('#start-wave');
+  waveButton.hidden = !myWave;
+  waveButton.disabled = wave?.busy || !account.checked;
+  waveButton.textContent = !account.connected ? 'Войти в SoundCloud' : wave ? 'Обновить волну' : 'Включить волну';
   $('#playlist-pane').hidden = !playlists || !library.playlists.length;
   if (playlists) {
     const select = $('#playlist');
     select.replaceChildren(...library.playlists.map(playlist => new Option(playlist.name, playlist.id)));
     select.value = view.playlist || '';
   }
-  $('#heading').textContent = discover ? 'Обзор' : playlists ? 'Плейлисты' : search ? 'Поиск' : myAccount ? 'Мой SoundCloud' : 'Избранное';
+  $('#heading').textContent = discover ? 'Обзор' : playlists ? 'Плейлисты' : search ? 'Поиск'
+    : myAccount ? 'Мой SoundCloud' : myWave ? 'Моя волна' : 'Избранное';
   $('#subtitle').textContent = discover ? collections[view.genre].name + ' · SoundCloud'
     : playlists ? selectedPlaylist()?.name || 'Моя медиатека'
     : search ? (catalogConfigured ? 'Каталог SoundCloud' : 'Моя медиатека') + ' · ' + view.search
     : myAccount ? account.selected?.title || account.username || 'Библиотека аккаунта'
+    : myWave ? 'Похожие треки по вашим лайкам и плейлистам'
     : 'Моя медиатека';
 
   const empty = listedTracks().length ? 'В этом списке нет доступных полных треков.'
-    : discover ? 'В подборке нет доступных полных треков.' : playlists ? 'Добавьте треки в плейлист из обзора или поиска.'
+    : discover ? 'В подборке нет доступных полных треков.' : playlists ? 'Здесь пока нет треков на ПК.'
     : search ? 'Треки не найдены.' : 'Отметьте трек сердцем, и он появится здесь.';
   setStatus(myAccount ? (account.connected ? accountMessage() : '')
+    : myWave ? waveMessage()
     : view.message || (view.loading ? (search ? 'Идёт поиск…' : 'Загружаем треки SoundCloud…') : tracks.length ? '' : empty));
   $('#retry').hidden = !discover || !view.message;
   $('#tracks').classList.toggle('grid', search || discover);
@@ -412,51 +425,143 @@ function updatePlaybackHighlight() {
   });
 }
 
-function openPlaylistDialog(track) {
-  trackForDialog = track;
-  const dialog = $('#playlist-dialog');
-  const existing = $('#existing-playlist');
-  $('#dialog-title').textContent = track ? 'Добавить в плейлист' : 'Создать плейлист';
-  existing.replaceChildren(new Option('Новый плейлист', ''), ...library.playlists.map(p => new Option(p.name, p.id)));
-  existing.hidden = $('#existing-label').hidden = !track || !library.playlists.length;
-  $('#playlist-name').value = '';
-  $('#playlist-name').disabled = false;
-  $('#dialog-error').hidden = true;
-  dialog.showModal();
-  (existing.hidden ? $('#playlist-name') : existing).focus();
+function playlistMessage(message) {
+  $('#playlist-message').textContent = message;
+  $('#playlist-message').hidden = !message;
 }
 
-$('#existing-playlist').onchange = event => {
-  $('#playlist-name').disabled = Boolean(event.target.value);
-};
-$('#playlist-dialog form').onsubmit = event => {
-  if (event.submitter?.value === 'cancel') return;
-  event.preventDefault();
-  const existing = $('#existing-playlist').value;
-  let playlist = library.playlists.find(p => p.id === existing);
-  if (!playlist) {
-    const name = $('#playlist-name').value.trim();
-    if (!name) {
-      $('#dialog-error').textContent = 'Введите название плейлиста.';
-      $('#dialog-error').hidden = false;
-      $('#playlist-name').focus();
-      return;
-    }
-    playlist = { id: crypto.randomUUID(), name, tracks: [] };
-    library.playlists.push(playlist);
+function openSoundCloudPlaylist(track) {
+  if (!account.connected) {
+    if (catalogConfigured) account.error = 'Войдите в SoundCloud, чтобы добавлять треки в свои плейлисты.';
+    showAccount();
+    return;
   }
-  if (trackForDialog && !playlist.tracks.some(t => t.url === trackForDialog.url)) playlist.tracks.push(trackForDialog);
-  view.playlist = playlist.id;
-  const saved = saveLibrary();
-  $('#playlist-dialog').close();
-  if (view.name === 'playlists') render();
-  setStatus(saved ? (trackForDialog ? 'Трек в плейлисте «' + playlist.name + '».' : 'Плейлист создан.') : 'Плейлист сохранён только до закрытия приложения.');
+  playlistPicker = { track, controller: new AbortController(), next: null, saving: false };
+  const select = $('#soundcloud-playlist');
+  select.replaceChildren();
+  $('#playlist-title').value = '';
+  updatePlaylistChoice();
+  $('#playlist-track').textContent = track.artist + ' · ' + track.title;
+  $('#soundcloud-playlist-dialog').showModal();
+  loadPlaylistChoices(playlistPicker);
+}
+
+async function loadPlaylistChoices(picker) {
+  const signal = picker.controller.signal;
+  const select = $('#soundcloud-playlist');
+  const more = $('#more-soundcloud-playlists');
+  const add = $('#save-to-playlist');
+  select.disabled = more.disabled = add.disabled = true;
+  more.hidden = true;
+  playlistMessage('Загружаем ваши плейлисты…');
+  try {
+    const data = await libraryPage('playlists', signal, null, picker.next);
+    signal.throwIfAborted();
+    for (const list of data.playlists) {
+      if (![...select.options].some(option => option.value === list.urn)) {
+        select.add(new Option(list.title, list.urn));
+      }
+    }
+    if (![...select.options].some(option => option.value === 'new')) {
+      select.add(new Option('Новый приватный плейлист', 'new'));
+    }
+    picker.next = data.next;
+    more.hidden = !picker.next;
+    playlistMessage('');
+    if (select.length) {
+      select.disabled = false;
+      select.focus();
+    }
+  } catch (error) {
+    if (!signal.aborted) {
+      more.hidden = false;
+      playlistMessage(error.message);
+    }
+  } finally {
+    if (!signal.aborted) {
+      add.disabled = select.disabled = !select.length;
+      more.disabled = false;
+      updatePlaylistChoice();
+    }
+  }
+}
+
+function updatePlaylistChoice() {
+  const select = $('#soundcloud-playlist');
+  const title = $('#playlist-title');
+  title.hidden = $('#playlist-title-label').hidden = select.value !== 'new';
+  title.disabled = title.hidden || select.disabled;
+  $('#save-to-playlist').textContent = title.hidden ? 'Добавить' : 'Создать и добавить';
+}
+
+$('#soundcloud-playlist').onchange = updatePlaylistChoice;
+$('#more-soundcloud-playlists').onclick = () => loadPlaylistChoices(playlistPicker);
+$('#cancel-playlist').onclick = () => $('#soundcloud-playlist-dialog').close();
+$('#soundcloud-playlist-dialog').oncancel = event => {
+  if (playlistPicker?.saving) event.preventDefault();
+};
+$('#soundcloud-playlist-dialog').onclose = () => {
+  if ($('#soundcloud-playlist-dialog').open) return;
+  playlistPicker?.controller.abort();
+  playlistPicker = null;
+};
+$('#soundcloud-playlist-dialog form').onsubmit = async event => {
+  event.preventDefault();
+  const picker = playlistPicker;
+  const select = $('#soundcloud-playlist');
+  if (!picker || picker.saving || select.disabled || !select.value) return;
+  const dialog = $('#soundcloud-playlist-dialog');
+  const option = select.selectedOptions[0];
+  const title = $('#playlist-title').value.trim();
+  const isNew = option.value === 'new';
+  if (isNew && !title) {
+    playlistMessage('Введите название плейлиста.');
+    return;
+  }
+  const signal = picker.controller.signal;
+  const controls = [select, $('#save-to-playlist'), $('#cancel-playlist'), $('#more-soundcloud-playlists')];
+  controls.forEach(control => { control.disabled = true; });
+  updatePlaylistChoice();
+  picker.saving = true;
+  playlistMessage('Сохраняем в SoundCloud…');
+  try {
+    let urn = picker.track.urn;
+    if (!urn) {
+      const data = await api('/api/resolve?' + new URLSearchParams({ url: picker.track.url }), { signal });
+      urn = data.track?.urn;
+      if (!urn) throw new Error('SoundCloud не нашёл эту запись в каталоге.');
+    }
+    const result = await api('/api/playlist-tracks', {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...(isNew ? { title } : { playlist: option.value }), track: urn }),
+    });
+    signal.throwIfAborted();
+    dialog.close();
+    if (result.added && view.name === 'account' && (account.selected?.urn === option.value ||
+        (isNew && account.section === 'playlists' && !account.selected))) {
+      loadAccountSection(account.section, account.selected);
+    }
+    const status = $('#playlist-result');
+    status.textContent = result.added ? 'Трек добавлен в «' + (isNew ? title : option.text) + '» в SoundCloud.'
+      : 'Трек уже есть в «' + option.text + '» в SoundCloud.';
+    status.hidden = false;
+  } catch (error) {
+    if (!signal.aborted) playlistMessage(error.message);
+  } finally {
+    picker.saving = false;
+    controls.forEach(control => { control.disabled = false; });
+    updatePlaylistChoice();
+  }
 };
 
 for (const item of document.querySelectorAll('[data-view]')) {
   item.onclick = () => {
     if (item.dataset.view === 'account') {
       showAccount();
+      return;
+    }
+    if (item.dataset.view === 'wave') {
+      showWave();
       return;
     }
     if (item.dataset.view === 'discover') {
@@ -483,7 +588,7 @@ $('#playlist').onchange = event => {
   view.playlist = event.target.value;
   showLocalLibrary('playlists');
 };
-$('#new-playlist').onclick = () => openPlaylistDialog(null);
+$('#start-wave').onclick = startWave;
 
 
 async function api(url, options) {
@@ -495,6 +600,13 @@ async function api(url, options) {
     throw error;
   }
   return data;
+}
+
+function libraryPage(section, signal, urn, next) {
+  const query = new URLSearchParams({ section });
+  if (urn) query.set('urn', urn);
+  if (next) query.set(next.key, next.value);
+  return api('/api/library?' + query, { signal });
 }
 
 function accountMessage() {
@@ -574,7 +686,7 @@ async function accountState(autoOpen = false) {
     if (account.pending) setTimeout(accountState, 1000);
   } finally {
     account.checked = true;
-    if (view.name === 'account') render();
+    if (view.name === 'account' || view.name === 'wave') render();
   }
 }
 
@@ -606,11 +718,8 @@ async function loadAccountSection(section, playlist = null, append = false) {
     account.playlists = [];
   }
   render();
-  const query = new URLSearchParams({ section: playlist ? 'playlist' : section });
-  if (playlist) query.set('urn', playlist.urn);
-  if (next) query.set(next.key, next.value);
   try {
-    const data = await api('/api/library?' + query, { signal });
+    const data = await libraryPage(playlist ? 'playlist' : section, signal, playlist?.urn, next);
     signal.throwIfAborted();
     if (Array.isArray(data.playlists)) {
       const lists = append ? [...account.playlists, ...data.playlists] : data.playlists;

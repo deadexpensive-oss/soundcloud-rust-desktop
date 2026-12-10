@@ -49,6 +49,7 @@ function stopPlayback() {
   playback.fromAccount = false;
   $('#now-playing').hidden = true;
   document.body.classList.remove('has-player');
+  stopWave();
 }
 
 function playbackPosition() {
@@ -70,6 +71,12 @@ function updatePlayButton() {
   button.setAttribute('aria-label', audio.paused ? 'Воспроизвести' : 'Пауза');
 }
 
+function updateQueueButtons() {
+  $('#previous').disabled = playback.index <= 0;
+  const hasNext = playback.index + 1 < playback.queue.length;
+  $('#next').disabled = !hasNext && (!wave?.sources.length || wave.busy);
+}
+
 function showPlayingTrack(track) {
   $('#playing-title').textContent = track.title;
   $('#playing-artist').textContent = track.artist;
@@ -81,13 +88,21 @@ function showPlayingTrack(track) {
   source.search = '';
   source.hash = '';
   $('#track-source').href = source.hostname === 'soundcloud.com' ? source.href : 'https://soundcloud.com/';
-  $('#previous').disabled = playback.index === 0;
-  $('#next').disabled = playback.index === playback.queue.length - 1;
+  updateQueueButtons();
   $('#now-playing').hidden = false;
   document.body.classList.add('has-player');
   updatePlayButton();
   playbackPosition();
-  updatePlaybackHighlight();
+  if (view.name === 'wave') render(true);
+  else updatePlaybackHighlight();
+}
+
+async function advancePlayback() {
+  const session = wave;
+  const current = playback.index;
+  const next = current + 1;
+  if (next >= playback.queue.length && session && !session.busy) await extendWave(session);
+  if (wave === session && playback.index === current && next < playback.queue.length) await playAt(next);
 }
 
 async function tryPlay(signal) {
@@ -156,7 +171,9 @@ async function playAt(index) {
     playbackStatus('');
     await tryPlay(signal);
   } catch (error) {
+    if (signal.aborted) return;
     playbackFailed(signal, error.message || 'Не удалось получить аудиопоток.', error.status !== 422);
+    if (wave && error.status === 422) await advancePlayback();
   }
 }
 
@@ -177,7 +194,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (playback.ready && Number.isFinite(audio.duration)) audio.currentTime = Number(event.target.value);
   };
   $('#previous').onclick = () => playAt(playback.index - 1);
-  $('#next').onclick = () => playAt(playback.index + 1);
+  $('#next').onclick = advancePlayback;
   $('#toggle-play').onclick = () => {
     if (!playback.ready) playAt(playback.index);
     else if (audio.paused) tryPlay(playback.controller.signal);
@@ -195,7 +212,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (playback.ready && audio.error) playbackFailed(playback.controller.signal, 'Не удалось воспроизвести поток SoundCloud.');
   });
   audio.addEventListener('ended', () => {
-    if (playback.index + 1 < playback.queue.length) playAt(playback.index + 1);
-    else updatePlayButton();
+    updatePlayButton();
+    advancePlayback();
   });
 });

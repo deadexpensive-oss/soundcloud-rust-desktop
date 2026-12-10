@@ -18,7 +18,9 @@ use crate::{
 };
 
 mod playback;
+mod playlists;
 use playback::StreamRequest;
+use playlists::PlaylistAddition;
 
 const API: &str = "https://api.soundcloud.com";
 const TOKEN_URL: &str = "https://secure.soundcloud.com/oauth/token";
@@ -38,12 +40,14 @@ enum Route {
     Disconnect,
     Stream(StreamRequest),
     Resolve(StreamRequest),
+    AddToPlaylist(PlaylistAddition),
     Resource { url: Url, kind: Resource },
 }
 
 #[derive(Clone, Copy)]
 enum Resource {
     Search,
+    Related,
     Tracks,
     Playlists,
     Profile,
@@ -210,6 +214,30 @@ impl Api {
                 }
             }
             Route::Disconnect => self.disconnect(responder),
+            Route::AddToPlaylist(addition) => {
+                if self.account.is_none() {
+                    fail(responder, 401, "Войдите в аккаунт SoundCloud.");
+                    return;
+                }
+                match self.authenticated(|api, header| api.add_to_playlist(&addition, header)) {
+                    Ok(added) => reply(responder, 200, json!({ "added": added })),
+                    Err(error) => {
+                        let (code, message) = match error {
+                            ureq::Error::StatusCode(403 | 404) => {
+                                (403, "SoundCloud не разрешил изменить этот плейлист.")
+                            }
+                            ureq::Error::StatusCode(409) => (409,
+                                "SoundCloud вернул неполный состав плейлиста. Плейлист не изменён."),
+                            ureq::Error::StatusCode(412) => (409,
+                                "Плейлист изменился. Повторите добавление."),
+                            ureq::Error::StatusCode(400 | 422) => (422,
+                                "SoundCloud не принял трек. Проверьте доступ к треку и размер плейлиста."),
+                            _ => describe_error(&error),
+                        };
+                        fail(responder, code, message);
+                    }
+                }
+            }
             Route::Stream(source) => {
                 match self.authenticated(|api, header| api.resolve_playback(&source, header)) {
                     Ok(result) => reply(responder, 200, result),
@@ -239,7 +267,7 @@ impl Api {
                 }
             }
             Route::Resource { url, kind } => {
-                let account_required = !matches!(kind, Resource::Search);
+                let account_required = !matches!(kind, Resource::Search | Resource::Related);
                 if account_required && self.account.is_none() {
                     fail(responder, 401, "Войдите в аккаунт SoundCloud.");
                     return;
@@ -300,7 +328,12 @@ impl Api {
     }
 
     fn get_resource(&mut self, url: &Url, kind: Resource) -> Result<Value, ureq::Error> {
-        let result = self.authenticated(|api, header| api.get_json(url, header))?;
+        let result = match self.authenticated(|api, header| api.get_json(url, header)) {
+            Err(ureq::Error::StatusCode(403 | 404)) if matches!(kind, Resource::Related) => {
+                return Ok(json!({ "tracks": [], "next": null }));
+            }
+            result => result?,
+        };
         if matches!(kind, Resource::Profile) {
             return Ok(json!({ "username": result.get("username") }));
         }
@@ -525,6 +558,9 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         return match path {
             "/api/login" => Some(Route::Login),
             "/api/disconnect" => Some(Route::Disconnect),
+            "/api/playlist-tracks" => Some(Route::AddToPlaylist(PlaylistAddition::parse(
+                request.body(),
+            )?)),
             _ => None,
         };
     }
@@ -549,6 +585,13 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         }
         "/api/resolve" => return Some(Route::Resolve(StreamRequest::new(param("url")?, None)?)),
         "/api/catalog" => ("/tracks".to_owned(), Resource::Search),
+        "/api/related" => {
+            let id = urn_id(param("urn")?, "soundcloud:tracks:")?;
+            (
+                format!("/tracks/soundcloud:tracks:{id}/related"),
+                Resource::Related,
+            )
+        }
         "/api/profile" => ("/me".to_owned(), Resource::Profile),
         "/api/library" => match param("section")? {
             "likes" => ("/me/likes/tracks".to_owned(), Resource::Tracks),
@@ -558,11 +601,7 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
             "playlists" => ("/me/playlists".to_owned(), Resource::Playlists),
             "liked-playlists" => ("/me/likes/playlists".to_owned(), Resource::Playlists),
             "playlist" => {
-                let urn = param("urn")?;
-                let id = urn
-                    .strip_prefix("soundcloud:playlists:")?
-                    .parse::<u64>()
-                    .ok()?;
+                let id = urn_id(param("urn")?, "soundcloud:playlists:")?;
                 (
                     format!("/playlists/soundcloud:playlists:{id}/tracks"),
                     Resource::Tracks,
@@ -574,8 +613,13 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
     };
     let mut url = Url::parse(&format!("{API}{path}")).ok()?;
     if !matches!(kind, Resource::Profile) && !path.ends_with("/recently-played/tracks") {
+        let limit = if matches!(kind, Resource::Related) {
+            "8"
+        } else {
+            "30"
+        };
         url.query_pairs_mut()
-            .append_pair("limit", "30")
+            .append_pair("limit", limit)
             .append_pair("linked_partitioning", "true");
     }
     if matches!(kind, Resource::Search) {
@@ -583,9 +627,10 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         if query.is_empty() || query.chars().count() > 160 {
             return None;
         }
-        url.query_pairs_mut()
-            .append_pair("q", query)
-            .append_pair("access", "playable");
+        url.query_pairs_mut().append_pair("q", query);
+    }
+    if matches!(kind, Resource::Search | Resource::Related) {
+        url.query_pairs_mut().append_pair("access", "playable");
     }
     if path == "/me/playlists" {
         url.query_pairs_mut().append_pair("show_tracks", "false");
@@ -594,6 +639,10 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         url.query_pairs_mut().append_pair(key, value);
     }
     Some(Route::Resource { url, kind })
+}
+
+fn urn_id(urn: &str, prefix: &str) -> Option<u64> {
+    urn.strip_prefix(prefix)?.parse().ok().filter(|&id| id > 0)
 }
 
 fn valid_page(key: &str, value: &str) -> bool {

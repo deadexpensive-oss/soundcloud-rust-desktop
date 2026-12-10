@@ -6,6 +6,7 @@
   <title>Rust Desktop Player</title>
   <link rel="stylesheet" href="/player.css">
   <script defer src="/playback.js"></script>
+  <script defer src="/wave.js"></script>
   <script defer src="/player.js"></script>
 </head>
 <body>
@@ -14,6 +15,7 @@
       <div class="brand"><span class="brand-icon" aria-hidden="true">♪</span> Rust Player</div>
       <nav aria-label="Медиатека">
         <button type="button" class="nav" data-view="account"><span aria-hidden="true">◎</span> Мой SoundCloud</button>
+        <button type="button" class="nav" data-view="wave"><span aria-hidden="true">≈</span> Моя волна</button>
         <button type="button" class="nav" data-view="discover"><span aria-hidden="true">◈</span> Обзор</button>
         <button type="button" class="nav" data-view="favorites"><span aria-hidden="true">♡</span> Избранное на ПК</button>
         <button type="button" class="nav" data-view="playlists"><span aria-hidden="true">≡</span> Плейлисты на ПК</button>
@@ -26,7 +28,7 @@
       </form>
       <header class="heading">
         <div><h1 id="heading">Обзор</h1><p id="subtitle">Подборки SoundCloud</p></div>
-        <button id="new-playlist" type="button" class="accent" hidden>Создать плейлист</button>
+        <button id="start-wave" type="button" class="accent" hidden>Включить волну</button>
       </header>
       <div id="genres" aria-label="Подборки" class="genres">
         <button type="button" data-collection="electronic">Электроника</button>
@@ -69,6 +71,7 @@
         <select id="playlist"></select>
       </div>
       <p id="status" role="status" hidden></p>
+      <p id="playlist-result" role="status" hidden></p>
       <button id="retry" type="button" class="secondary" hidden>Обновить подборку</button>
       <ul id="tracks" aria-label="Треки"></ul>
       <button id="more" class="secondary" type="button" hidden>Показать ещё</button>
@@ -103,17 +106,19 @@
     </div>
     <p id="playback-status" role="status" hidden></p>
   </footer>
-  <dialog id="playlist-dialog">
+  <dialog id="soundcloud-playlist-dialog" aria-labelledby="soundcloud-playlist-heading">
     <form method="dialog">
-      <h2 id="dialog-title">Создать плейлист</h2>
-      <label id="existing-label" for="existing-playlist" hidden>Добавить в плейлист</label>
-      <select id="existing-playlist" hidden></select>
-      <label for="playlist-name">Название нового плейлиста</label>
-      <input id="playlist-name" maxlength="80" autocomplete="off">
-      <p id="dialog-error" role="alert" hidden></p>
+      <h2 id="soundcloud-playlist-heading">Добавить в плейлист SoundCloud</h2>
+      <p id="playlist-track"></p>
+      <label for="soundcloud-playlist">Мой плейлист</label>
+      <select id="soundcloud-playlist" required disabled></select>
+      <button id="more-soundcloud-playlists" type="button" class="secondary" hidden>Ещё плейлисты</button>
+      <label id="playlist-title-label" for="playlist-title" hidden>Название нового плейлиста</label>
+      <input id="playlist-title" maxlength="80" autocomplete="off" required disabled hidden>
+      <p id="playlist-message" role="status" hidden></p>
       <div class="dialog-actions">
-        <button value="cancel" class="secondary">Отмена</button>
-        <button value="save" class="accent">Сохранить</button>
+        <button id="cancel-playlist" type="button" class="secondary">Отмена</button>
+        <button id="save-to-playlist" type="submit" class="accent" disabled>Добавить</button>
       </div>
     </form>
   </dialog>

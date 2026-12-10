@@ -81,6 +81,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     "text/javascript; charset=utf-8",
                     include_bytes!("playback.js").as_slice(),
                 ),
+                "/wave.js" => (
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("wave.js").as_slice(),
+                ),
                 "/hls.light.min.js" => (
                     "text/javascript; charset=utf-8",
                     include_bytes!("assets/hls.light.min.js").as_slice(),
