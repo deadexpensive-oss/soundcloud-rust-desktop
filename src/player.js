@@ -1,18 +1,15 @@
 'use strict';
 
 const $ = selector => document.querySelector(selector);
-const collections = {
-  electronic: { name: 'Buzzing Electronic', slug: 'buzzing-playlists/sets/buzzing-electronic' },
-  'hip-hop': { name: 'Buzzing Hip-Hop', slug: 'buzzing-playlists/sets/buzzing-hip-hop' },
-  indie: { name: 'Buzzing Indie', slug: 'buzzing-playlists/sets/buzzing-indie' },
-  'r-b': { name: 'Buzzing R&B', slug: 'buzzing-playlists/sets/buzzing-r-b' },
-  pop: { name: 'Buzzing Pop', slug: 'buzzing-playlists/sets/buzzing-pop' },
-  metal: { name: 'Buzzing Metal', slug: 'buzzing-playlists/sets/buzzing-metal' },
-  chill: { name: 'Chill Music', slug: 'good_playlists/sets/chill-music' },
-};
+const collectionGenres = new Map([
+  ['hip-hop', 'Хип-хоп'], ['all-genres', 'Все жанры'], ['trap', 'Трэп'],
+  ['pop', 'Поп'], ['electronic', 'Электроника'], ['indie', 'Инди'], ['folk', 'Фолк'],
+  ['alternative-rock', 'Альтернативный рок'], ['dubstep', 'Дабстеп'], ['r-n-b', 'R&B'],
+  ['rock', 'Рок'], ['metal', 'Метал'], ['ambient', 'Эмбиент'],
+]);
 const cache = new Map();
 const view = {
-  name: 'discover', genre: 'electronic',
+  name: 'discover', genre: 'hip-hop',
   search: '', results: [], next: null, message: '', loading: false, task: null,
 };
 const account = {
@@ -24,6 +21,8 @@ let catalogConfigured = false;
 let playlistPicker;
 let likes = newLikesState();
 let trackMenu;
+let updateGenreStrip = () => {};
+let updateGenreTracks = () => {};
 
 function soundUrl(value) {
   try {
@@ -93,8 +92,7 @@ function setStatus(message) {
 
 async function collectionTracks(key, signal) {
   if (cache.has(key)) return cache.get(key);
-  const url = 'https://soundcloud.com/' + collections[key].slug;
-  const data = await api('/api/resolve?' + new URLSearchParams({ url }), { signal });
+  const data = await api('/api/trending?' + new URLSearchParams({ genre: key }), { signal });
   signal.throwIfAborted();
   const tracks = uniqueTracks((data.tracks || []).map(normalizeTrack));
   cache.set(key, tracks);
@@ -118,6 +116,8 @@ async function showCollection(key, refresh = false) {
   view.loading = true;
   view.message = '';
   render();
+  $('#tracks').scrollLeft = 0;
+  updateGenreTracks();
   try {
     await collectionTracks(key, signal);
   } catch (error) {
@@ -145,7 +145,14 @@ async function runSearch(query, append = false) {
   try {
     const params = new URLSearchParams({ q: query });
     if (next) params.set(next.key, next.value);
-    const data = await api('/api/catalog?' + params, { signal });
+    const url = '/api/catalog?' + params;
+    const data = await api(url, { signal }).catch(async error => {
+      signal.throwIfAborted();
+      if (!error.retryable) throw error;
+      setStatus('SoundCloud не ответил. Повторяем поиск…');
+      await new Promise(resolve => setTimeout(resolve, 350));
+      return api(url, { signal });
+    });
     signal.throwIfAborted();
     const tracks = uniqueTracks(data.tracks.map(normalizeTrack));
     rememberTrackLikes(tracks);
@@ -383,7 +390,8 @@ function render(keepFocus = false) {
     if (item.dataset.view === view.name) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
   }
-  $('#genres').hidden = !collectionsView;
+  $('#genre-strip').hidden = !collectionsView;
+  $('#genre-track-controls').hidden = !collectionsView || !tracks.length;
   renderAccount(myAccount);
   for (const button of document.querySelectorAll('[data-collection]')) {
     button.setAttribute('aria-pressed', String(button.dataset.collection === view.genre));
@@ -395,10 +403,10 @@ function render(keepFocus = false) {
   waveButton.disabled = !account.checked || Boolean(myWave && wave?.busy);
   $('#wave-button-label').textContent = discover ? (wave ? 'Открыть волну' : 'Слушать волну')
     : !account.connected ? 'Войти в SoundCloud' : wave ? 'Обновить волну' : 'Слушать волну';
-  $('#heading').textContent = discover ? 'Последние треки' : collectionsView ? 'Подборки SoundCloud'
+  $('#heading').textContent = discover ? 'Последние треки' : collectionsView ? 'Тренды по жанрам'
     : search ? 'Поиск' : myAccount ? 'Мой SoundCloud' : 'Очередь волны';
   const subtitle = $('#subtitle');
-  subtitle.textContent = collectionsView ? collections[view.genre].name : search ? view.search
+  subtitle.textContent = search ? view.search
     : myAccount ? account.selected?.title || account.username || 'Библиотека аккаунта' : '';
   subtitle.hidden = !subtitle.textContent;
 
@@ -409,11 +417,17 @@ function render(keepFocus = false) {
     : myWave ? waveMessage()
     : view.message || (view.loading ? (search ? 'Идёт поиск…' : 'Загружаем треки SoundCloud…') : tracks.length ? '' : empty));
   const retry = $('#retry');
-  retry.textContent = myAccount || discover ? 'Повторить загрузку' : 'Обновить подборку';
-  retry.hidden = !((discover || collectionsView) && view.message || myAccount && account.connected && account.error && !account.busy);
-  $('#tracks').classList.toggle('grid', search || collectionsView);
+  retry.textContent = search ? 'Повторить поиск' : myAccount || discover ? 'Повторить загрузку' : 'Обновить подборку';
+  retry.hidden = !((discover || collectionsView || search) && view.message || collectionsView && !view.loading && !tracks.length
+    || myAccount && account.connected && account.error && !account.busy);
+  $('#tracks').classList.toggle('grid', search);
   $('#tracks').classList.toggle('recent', discover);
+  $('#tracks').classList.toggle('genre-tracks', collectionsView);
   $('#tracks').replaceChildren(...tracks.map((track, index) => trackRow(track, tracks, index)));
+  if (collectionsView) {
+    updateGenreStrip();
+    updateGenreTracks();
+  }
   loadVisibleLikes(tracks);
   $('#more').hidden = !(search && view.next || myAccount && account.next);
   $('#more').disabled = view.loading || (myAccount && account.busy);
@@ -784,12 +798,22 @@ for (const item of document.querySelectorAll('[data-view]')) {
     }
   };
 }
-for (const item of document.querySelectorAll('[data-collection]')) {
-  item.onclick = () => showCollection(item.dataset.collection);
+for (const [genre, label] of collectionGenres) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.collection = genre;
+  button.textContent = label;
+  button.onclick = () => showCollection(genre);
+  $('#genres').append(button);
 }
+document.addEventListener('DOMContentLoaded', () => {
+  updateGenreStrip = connectHorizontalScroll($('#genres'), $('#genre-previous'), $('#genre-next'));
+  updateGenreTracks = connectHorizontalScroll($('#tracks'), $('#genre-tracks-previous'), $('#genre-tracks-next'));
+});
 $('#retry').onclick = () => {
   if (view.name === 'account') loadAccountSection(account.section, account.selected);
   else if (view.name === 'discover') showOverview();
+  else if (view.name === 'search') runSearch(view.search, Boolean(view.next));
   else showCollection(view.genre, true);
 };
 $('#history-open').onclick = () => showAccount('history', null);
@@ -828,6 +852,7 @@ function api(url, { signal, ...request } = {}) {
     if (!response.ok) {
       const error = new Error(data.error || 'SoundCloud не ответил.');
       error.status = response.status;
+      error.retryable = data.retryable === true;
       throw error;
     }
     return data;

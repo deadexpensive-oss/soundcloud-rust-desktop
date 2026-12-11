@@ -1,6 +1,7 @@
 'use strict';
 
 let overview;
+let updateShelfControls = () => {};
 
 async function showOverview() {
   const signal = beginTask();
@@ -120,24 +121,20 @@ function renderPlaylistShelf() {
   updateShelfControls();
 }
 
-function updateShelfControls() {
-  const shelf = $('#playlist-shelf');
-  const max = shelf.scrollWidth - shelf.clientWidth;
-  $('#shelf-previous').disabled = shelf.scrollLeft < 1;
-  $('#shelf-next').disabled = shelf.scrollLeft >= max - 1;
-}
-
-function connectPlaylistShelf() {
-  const shelf = $('#playlist-shelf');
+function connectHorizontalScroll(shelf, previous, next) {
+  function update() {
+    const max = shelf.scrollWidth - shelf.clientWidth;
+    previous.disabled = shelf.scrollLeft < 1;
+    next.disabled = shelf.scrollLeft >= max - 1;
+  }
   function move(direction) {
     shelf.scrollBy({ left: direction * shelf.clientWidth });
-    updateShelfControls();
+    update();
   }
-  $('#shelf-previous').onclick = () => move(-1);
-  $('#shelf-next').onclick = () => move(1);
-  $('#shelf-signin').onclick = () => showAccount();
-  shelf.addEventListener('scroll', updateShelfControls, { passive: true });
-  new ResizeObserver(updateShelfControls).observe(shelf);
+  previous.onclick = () => move(-1);
+  next.onclick = () => move(1);
+  shelf.addEventListener('scroll', update, { passive: true });
+  new ResizeObserver(update).observe(shelf);
   let drag;
   let suppressClick = false;
   shelf.addEventListener('pointerdown', event => {
@@ -170,6 +167,8 @@ function connectPlaylistShelf() {
     event.stopPropagation();
     suppressClick = false;
   }, true);
+  update();
+  return update;
 }
 
 function animateHalftone() {
@@ -239,6 +238,7 @@ function animateHalftone() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  connectPlaylistShelf();
+  updateShelfControls = connectHorizontalScroll($('#playlist-shelf'), $('#shelf-previous'), $('#shelf-next'));
+  $('#shelf-signin').onclick = () => showAccount();
   animateHalftone();
 });

@@ -118,6 +118,11 @@ function stopPlayback() {
   updateQueueButtons();
 }
 
+function showSliderLevel(input, value, maximum) {
+  const level = maximum > 0 ? Math.min(1, Math.max(0, value / maximum)) : 0;
+  input.parentElement.style.setProperty('--slider-level', String(level));
+}
+
 function playbackPosition() {
   const duration = Number.isFinite(audio.duration) && audio.duration > 0
     ? audio.duration
@@ -126,6 +131,7 @@ function playbackPosition() {
   seek.max = String(duration);
   seek.value = String(Math.min(audio.currentTime, duration));
   seek.disabled = !playback.ready || !Number.isFinite(audio.duration) || audio.duration <= 0;
+  showSliderLevel(seek, audio.currentTime, duration);
   $('#elapsed').textContent = durationText(audio.currentTime * 1000) || '0:00';
   $('#total-time').textContent = durationText(duration * 1000) || '0:00';
   seek.setAttribute('aria-valuetext', $('#elapsed').textContent + ' из ' + $('#total-time').textContent);
@@ -317,12 +323,17 @@ document.addEventListener('DOMContentLoaded', () => {
     // Playback still works with the default volume.
   }
   audio.volume = Number(volume.value) / 100;
+  showSliderLevel(volume, audio.volume, 1);
   volume.oninput = () => {
     audio.volume = Number(volume.value) / 100;
+    showSliderLevel(volume, audio.volume, 1);
     try { localStorage.setItem('soundcloud-volume', volume.value); } catch {}
   };
   $('#seek').oninput = event => {
-    if (playback.ready && Number.isFinite(audio.duration)) audio.currentTime = Number(event.target.value);
+    if (playback.ready && Number.isFinite(audio.duration)) {
+      audio.currentTime = Number(event.target.value);
+      playbackPosition();
+    }
   };
   $('#shuffle').onclick = () => {
     playback.shuffle = !playback.shuffle;

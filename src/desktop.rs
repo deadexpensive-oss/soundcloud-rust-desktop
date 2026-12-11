@@ -113,6 +113,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     "image/jpeg",
                     include_bytes!("assets/wave-hero.jpg").as_slice(),
                 ),
+                "/soundwave-cat.png" => (
+                    "image/png",
+                    include_bytes!("assets/soundwave-cat.png").as_slice(),
+                ),
                 "/manrope-latin.woff2" => (
                     "font/woff2",
                     include_bytes!("assets/manrope-latin.woff2").as_slice(),

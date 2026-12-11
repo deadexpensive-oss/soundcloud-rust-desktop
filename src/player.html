@@ -15,14 +15,14 @@
   <div class="shell">
     <aside class="sidebar">
       <div class="sidebar-inner">
-        <div class="brand"><span class="brand-icon icon" aria-hidden="true">&#xE9E9;</span><span class="brand-name">soundwave</span></div>
+        <div class="brand"><img class="brand-icon" src="/soundwave-cat.png" alt="" width="44" height="44"><span class="brand-name">soundwave</span></div>
         <nav aria-label="Медиатека">
           <button type="button" class="nav" data-view="discover" aria-label="Обзор" title="Обзор"><span class="icon" aria-hidden="true">&#xE80F;</span><span class="nav-label">Обзор</span></button>
           <button type="button" class="nav" data-view="wave" aria-label="Моя волна" title="Моя волна"><span class="icon" aria-hidden="true">&#xE7F6;</span><span class="nav-label">Моя волна</span></button>
           <button type="button" class="nav" data-view="account" aria-label="Мой SoundCloud" title="Мой SoundCloud"><span class="icon" aria-hidden="true">&#xE8F1;</span><span class="nav-label">Мой SoundCloud</span></button>
           <button type="button" class="nav" data-view="collections" aria-label="Подборки" title="Подборки"><span class="icon" aria-hidden="true">&#xE8A9;</span><span class="nav-label">Подборки</span></button>
         </nav>
-        <button type="button" class="nav" id="discord-settings" aria-label="Discord RPC" title="Discord RPC"><span class="icon" aria-hidden="true">&#xE8F2;</span><span class="nav-label">Discord RPC</span></button>
+        <button type="button" class="nav" id="discord-settings" aria-label="Настройки" title="Настройки"><span class="icon" aria-hidden="true">&#xE713;</span></button>
       </div>
     </aside>
     <main>
@@ -57,15 +57,17 @@
       <header class="heading">
         <div><h1 id="heading">Обзор</h1><p id="subtitle">Подборки SoundCloud</p></div>
         <button id="history-open" class="secondary" type="button" hidden>Вся история</button>
+        <div id="genre-track-controls" class="shelf-controls" role="group" aria-label="Прокрутка треков" hidden>
+          <button id="genre-tracks-previous" class="secondary icon" type="button" aria-label="Листать треки влево" aria-controls="tracks">&#xE76B;</button>
+          <button id="genre-tracks-next" class="secondary icon" type="button" aria-label="Листать треки вправо" aria-controls="tracks">&#xE76C;</button>
+        </div>
       </header>
-      <div id="genres" aria-label="Подборки" class="genres">
-        <button type="button" data-collection="electronic">Электроника</button>
-        <button type="button" data-collection="hip-hop">Хип-хоп</button>
-        <button type="button" data-collection="indie">Инди</button>
-        <button type="button" data-collection="r-b">R&amp;B</button>
-        <button type="button" data-collection="pop">Поп</button>
-        <button type="button" data-collection="metal">Метал</button>
-        <button type="button" data-collection="chill">Лоу-фай</button>
+      <div id="genre-strip" hidden>
+        <div id="genres" class="genres" role="group" aria-label="Жанры SoundCloud"></div>
+        <div class="shelf-controls" role="group" aria-label="Прокрутка жанров">
+          <button id="genre-previous" class="secondary icon" type="button" aria-label="Листать жанры влево" aria-controls="genres">&#xE76B;</button>
+          <button id="genre-next" class="secondary icon" type="button" aria-label="Листать жанры вправо" aria-controls="genres">&#xE76C;</button>
+        </div>
       </div>
       <div id="account-pane" hidden>
         <section id="signin-card" aria-labelledby="signin-heading">
@@ -109,7 +111,12 @@
         <div class="player-cover" aria-hidden="true"><span class="icon">&#xE8D6;</span><img id="playing-artwork" alt="" hidden></div>
         <div class="playing-meta">
           <strong id="playing-title"></strong>
-          <span id="playing-artist"></span>
+          <div class="playing-credit">
+            <span id="playing-artist"></span>
+            <a id="track-source" href="https://soundcloud.com/" target="_blank" rel="noopener noreferrer" aria-label="Открыть источник на SoundCloud">
+              <img src="/soundcloud-source.png" alt="SoundCloud">
+            </a>
+          </div>
         </div>
       </div>
       <div class="player-center">
@@ -122,15 +129,21 @@
         </div>
         <div class="seek-group">
           <span id="elapsed" aria-hidden="true">0:00</span>
-          <input id="seek" type="range" min="0" max="0" step="1" value="0" aria-label="Позиция в треке" disabled>
+          <span class="slider seek-slider">
+            <span class="slider-rail" aria-hidden="true"><span class="slider-fill"></span></span>
+            <input id="seek" type="range" min="0" max="0" step="1" value="0" aria-label="Позиция в треке" disabled>
+          </span>
           <span id="total-time" aria-hidden="true">0:00</span>
         </div>
       </div>
       <div class="player-end">
-        <label class="volume"><span class="icon" aria-hidden="true">&#xE767;</span><input id="volume" type="range" min="0" max="100" value="75" aria-label="Громкость"></label>
-        <a id="track-source" href="https://soundcloud.com/" target="_blank" rel="noopener noreferrer" aria-label="Открыть источник на SoundCloud">
-          <img src="/soundcloud-source.png" alt="SoundCloud">
-        </a>
+        <label class="volume">
+          <span class="icon" aria-hidden="true">&#xE767;</span>
+          <span class="slider volume-slider">
+            <span class="slider-rail" aria-hidden="true"><span class="slider-fill"></span></span>
+            <input id="volume" type="range" min="0" max="100" value="75" aria-label="Громкость">
+          </span>
+        </label>
       </div>
     </div>
     <p id="playback-status" role="status" hidden></p>
@@ -144,11 +157,11 @@
   <div id="track-playlists" class="track-menu" role="menu" aria-label="Мои плейлисты SoundCloud" hidden></div>
   <dialog id="discord-dialog" aria-labelledby="discord-heading">
     <form method="dialog">
-      <h2 id="discord-heading">Активность в Discord</h2>
+      <h2 id="discord-heading">Настройки</h2>
       <label for="discord-id" id="discord-id-label">Application ID</label>
       <input id="discord-id" inputmode="numeric" maxlength="20" autocomplete="off">
       <a id="discord-portal" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">Портал разработчика Discord</a>
-      <label id="discord-toggle"><input id="discord-enabled" type="checkbox"> Показывать текущий трек</label>
+      <label id="discord-toggle"><input id="discord-enabled" type="checkbox"> Показывать текущий трек в Discord</label>
       <p id="discord-message" role="status" hidden></p>
       <div class="dialog-actions">
         <button id="discord-cancel" class="secondary" type="button">Отмена</button>

@@ -48,6 +48,7 @@ enum Route {
 #[derive(Clone, Copy)]
 enum Resource {
     Search,
+    Trending,
     Related,
     LikeStates,
     Tracks,
@@ -308,13 +309,26 @@ impl Api {
                 }
             }
             Route::Resource { url, kind } => {
-                let account_required = !matches!(kind, Resource::Search | Resource::Related);
+                let account_required = !matches!(
+                    kind,
+                    Resource::Search | Resource::Trending | Resource::Related
+                );
                 if account_required && self.account.is_none() {
                     fail(responder, 401, "Войдите в аккаунт SoundCloud.");
                     return;
                 }
                 match self.get_resource(&url, kind) {
                     Ok(result) => reply(responder, 200, result),
+                    Err(error) if matches!(kind, Resource::Search) && search_can_retry(&error) => {
+                        reply(
+                            responder,
+                            503,
+                            json!({
+                                "error": "SoundCloud временно не отвечает на поиск.",
+                                "retryable": true,
+                            }),
+                        );
+                    }
                     Err(error) => {
                         let (code, message) = describe_error(&error);
                         fail(responder, code, message);
@@ -373,6 +387,9 @@ impl Api {
             Err(ureq::Error::StatusCode(403 | 404)) if matches!(kind, Resource::Related) => {
                 return Ok(json!({ "tracks": [], "next": null }));
             }
+            Err(ureq::Error::StatusCode(404)) if matches!(kind, Resource::Trending) => {
+                return Ok(json!({ "tracks": [], "next": null }));
+            }
             result => result?,
         };
         if matches!(kind, Resource::Profile) {
@@ -398,7 +415,12 @@ impl Api {
             .get("next_href")
             .and_then(Value::as_str)
             .and_then(|href| next_page(url, href));
-        let items: Vec<_> = collection(&result)
+        let items = if matches!(kind, Resource::Trending) {
+            result.get("tracks").unwrap_or(&Value::Null)
+        } else {
+            &result
+        };
+        let items: Vec<_> = collection(items)
             .filter_map(|item| match kind {
                 Resource::Playlists => playlist(item),
                 Resource::Search => {
@@ -663,6 +685,21 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         }
         "/api/resolve" => return Some(Route::Resolve(StreamRequest::new(param("url")?, None)?)),
         "/api/catalog" => ("/tracks".to_owned(), Resource::Search),
+        "/api/trending" => {
+            let genre = param("genre")?;
+            match genre {
+                "hip-hop" | "all-genres" | "trap" | "pop" | "electronic" | "indie" | "folk"
+                | "alternative-rock" | "dubstep" | "r-n-b" | "rock" | "metal" | "ambient" => {}
+                _ => return None,
+            }
+            let mut url =
+                Url::parse(&format!("{API}/system-playlists/trending-by-genre:{genre}")).ok()?;
+            url.query_pairs_mut().append_pair("access", "playable");
+            return Some(Route::Resource {
+                url,
+                kind: Resource::Trending,
+            });
+        }
         "/api/track-likes" => {
             let mut ids = Vec::new();
             for (_, urn) in params.iter().filter(|(key, _)| key == "urn") {
@@ -795,6 +832,17 @@ fn describe_error(error: &ureq::Error) -> (u16, &'static str) {
             "Не удалось получить данные SoundCloud. Повторите запрос позже.",
         ),
     }
+}
+
+fn search_can_retry(error: &ureq::Error) -> bool {
+    matches!(
+        error,
+        ureq::Error::StatusCode(408 | 500 | 502 | 503 | 504)
+            | ureq::Error::Timeout(_)
+            | ureq::Error::Io(_)
+            | ureq::Error::ConnectionFailed
+            | ureq::Error::HostNotFound
+    )
 }
 
 fn fail(responder: RequestAsyncResponder, status: u16, error: &str) {
