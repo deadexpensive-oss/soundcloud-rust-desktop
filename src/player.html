@@ -13,22 +13,34 @@
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-icon" aria-hidden="true">♪</span> soundwave</div>
-      <nav aria-label="Медиатека">
-        <button type="button" class="nav" data-view="account"><span aria-hidden="true">◎</span> Мой SoundCloud</button>
-        <button type="button" class="nav" data-view="wave"><span aria-hidden="true">≈</span> Моя волна</button>
-        <button type="button" class="nav" data-view="discover"><span aria-hidden="true">◈</span> Обзор</button>
-        <button type="button" class="nav" id="discord-settings"><span aria-hidden="true">◉</span> Discord RPC</button>
-      </nav>
+      <div class="sidebar-inner">
+        <div class="brand"><span class="brand-icon icon" aria-hidden="true">&#xE9E9;</span><span class="brand-name">soundwave</span></div>
+        <nav aria-label="Медиатека">
+          <button type="button" class="nav" data-view="discover" aria-label="Обзор" title="Обзор"><span class="icon" aria-hidden="true">&#xE80F;</span><span class="nav-label">Обзор</span></button>
+          <button type="button" class="nav" data-view="wave" aria-label="Моя волна" title="Моя волна"><span class="icon" aria-hidden="true">&#xE7F6;</span><span class="nav-label">Моя волна</span></button>
+          <button type="button" class="nav" data-view="account" aria-label="Мой SoundCloud" title="Мой SoundCloud"><span class="icon" aria-hidden="true">&#xE8F1;</span><span class="nav-label">Мой SoundCloud</span></button>
+        </nav>
+        <button type="button" class="nav" id="discord-settings" aria-label="Discord RPC" title="Discord RPC"><span class="icon" aria-hidden="true">&#xE8F2;</span><span class="nav-label">Discord RPC</span></button>
+      </div>
     </aside>
     <main>
       <form id="search" role="search">
-        <input id="query" type="search" aria-label="Трек или исполнитель" placeholder="Трек или исполнитель" maxlength="160" required>
-        <button type="submit" class="secondary">Найти</button>
+        <div class="search-field">
+          <span class="icon" aria-hidden="true">&#xE721;</span>
+          <input id="query" type="search" aria-label="Трек или исполнитель" aria-keyshortcuts="Control+K" placeholder="Трек или исполнитель" maxlength="160" required>
+          <kbd aria-hidden="true">Ctrl K</kbd>
+        </div>
+        <button type="submit" class="secondary search-submit">Найти</button>
       </form>
+      <section id="wave-feature" class="feature" aria-labelledby="feature-title" hidden>
+        <div class="feature-copy">
+          <h2 id="feature-title">Моя волна</h2>
+          <p>Похожие треки по вашим лайкам и плейлистам</p>
+          <button id="start-wave" type="button" class="accent"><span class="icon" aria-hidden="true">&#xE768;</span><span id="wave-button-label">Слушать волну</span></button>
+        </div>
+      </section>
       <header class="heading">
         <div><h1 id="heading">Обзор</h1><p id="subtitle">Подборки SoundCloud</p></div>
-        <button id="start-wave" type="button" class="accent" hidden>Включить волну</button>
       </header>
       <div id="genres" aria-label="Подборки" class="genres">
         <button type="button" data-collection="electronic">Электроника</button>
@@ -41,7 +53,7 @@
       </div>
       <div id="account-pane" hidden>
         <section id="signin-card" aria-labelledby="signin-heading">
-          <div class="signin-icon" aria-hidden="true">♪</div>
+          <div class="signin-icon icon" aria-hidden="true">&#xE8D6;</div>
           <h2 id="signin-heading">Вход в SoundCloud</h2>
           <p id="signin-state" role="status"></p>
           <button id="connect" type="button" class="accent">Войти в SoundCloud</button>
@@ -78,26 +90,28 @@
     <audio id="audio-output" preload="none"></audio>
     <div class="player-bar" role="group" aria-label="Воспроизведение">
       <div class="player-track">
-        <div class="player-cover" aria-hidden="true">♪<img id="playing-artwork" alt="" hidden></div>
+        <div class="player-cover" aria-hidden="true"><span class="icon">&#xE8D6;</span><img id="playing-artwork" alt="" hidden></div>
         <div class="playing-meta">
           <strong id="playing-title"></strong>
           <span id="playing-artist"></span>
         </div>
       </div>
-      <div class="transport">
-        <button id="shuffle" class="secondary playback-mode" type="button" aria-label="Перемешивание" aria-pressed="false" title="Перемешать очередь"><span aria-hidden="true">🔀&#xFE0E;</span></button>
-        <button id="previous" class="secondary" type="button" aria-label="Предыдущий трек">⏮</button>
-        <button id="toggle-play" class="accent" type="button" aria-label="Воспроизвести">▶</button>
-        <button id="next" class="secondary" type="button" aria-label="Следующий трек">⏭</button>
-        <button id="repeat" class="secondary playback-mode" type="button" aria-label="Повтор выключен" aria-pressed="false" title="Повтор выключен"><span aria-hidden="true">↻<sup id="repeat-one" hidden>1</sup></span></button>
-      </div>
-      <div class="seek-group">
-        <span id="elapsed" aria-hidden="true">0:00</span>
-        <input id="seek" type="range" min="0" max="0" step="1" value="0" aria-label="Позиция в треке" disabled>
-        <span id="total-time" aria-hidden="true">0:00</span>
+      <div class="player-center">
+        <div class="transport">
+          <button id="shuffle" class="secondary playback-mode icon" type="button" aria-label="Перемешивание" aria-pressed="false" title="Перемешать очередь">&#xE8B1;</button>
+          <button id="previous" class="secondary" type="button" aria-label="Предыдущий трек" title="Предыдущий трек">⏮&#xFE0E;</button>
+          <button id="toggle-play" class="accent icon" type="button" aria-label="Воспроизвести">&#xE768;</button>
+          <button id="next" class="secondary" type="button" aria-label="Следующий трек" title="Следующий трек">⏭&#xFE0E;</button>
+          <button id="repeat" class="secondary playback-mode" type="button" aria-label="Повтор выключен" aria-pressed="false" title="Повтор выключен"><span class="icon" aria-hidden="true">&#xE8EE;</span><sup id="repeat-one" aria-hidden="true" hidden>1</sup></button>
+        </div>
+        <div class="seek-group">
+          <span id="elapsed" aria-hidden="true">0:00</span>
+          <input id="seek" type="range" min="0" max="0" step="1" value="0" aria-label="Позиция в треке" disabled>
+          <span id="total-time" aria-hidden="true">0:00</span>
+        </div>
       </div>
       <div class="player-end">
-        <label class="volume"><span aria-hidden="true">♪</span><input id="volume" type="range" min="0" max="100" value="75" aria-label="Громкость"></label>
+        <label class="volume"><span class="icon" aria-hidden="true">&#xE767;</span><input id="volume" type="range" min="0" max="100" value="75" aria-label="Громкость"></label>
         <a id="track-source" href="https://soundcloud.com/" target="_blank" rel="noopener noreferrer" aria-label="Открыть источник на SoundCloud">
           <img src="/soundcloud-source.png" alt="SoundCloud">
         </a>

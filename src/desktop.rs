@@ -14,7 +14,7 @@ const API_HELP: &str =
     "https://help.soundcloud.com/hc/en-us/articles/115003446727-SoundCloud-Public-APIs";
 const DISCORD_PORTAL: &str = "https://discord.com/developers/applications";
 const CONTENT_POLICY: &str = concat!(
-    "default-src 'none'; script-src 'self'; style-src 'self'; ",
+    "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; ",
     "img-src 'self' https://*.sndcdn.com; ",
     "connect-src 'self' https://playback.media-streaming.soundcloud.cloud https://*.sndcdn.com; ",
     "media-src blob: https://playback.media-streaming.soundcloud.cloud https://*.sndcdn.com; ",
@@ -104,6 +104,18 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 "/soundcloud-source.png" => (
                     "image/png",
                     include_bytes!("assets/soundcloud-source.png").as_slice(),
+                ),
+                "/wave-hero.jpg" => (
+                    "image/jpeg",
+                    include_bytes!("assets/wave-hero.jpg").as_slice(),
+                ),
+                "/manrope-latin.woff2" => (
+                    "font/woff2",
+                    include_bytes!("assets/manrope-latin.woff2").as_slice(),
+                ),
+                "/manrope-cyrillic.woff2" => (
+                    "font/woff2",
+                    include_bytes!("assets/manrope-cyrillic.woff2").as_slice(),
                 ),
                 _ => {
                     responder.respond(response(404, "text/plain", Vec::new()));

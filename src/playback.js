@@ -133,7 +133,7 @@ function playbackPosition() {
 
 function updatePlayButton() {
   const button = $('#toggle-play');
-  button.textContent = audio.paused ? '▶' : '⏸';
+  button.textContent = audio.paused ? '\uE768' : '\uE769';
   button.setAttribute('aria-label', audio.paused ? 'Воспроизвести' : 'Пауза');
   if (systemMedia) {
     systemMedia.playbackState = playback.index < 0 ? 'none' : audio.paused ? 'paused' : 'playing';

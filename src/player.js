@@ -376,6 +376,7 @@ function render(keepFocus = false) {
   const search = view.name === 'search';
   const myAccount = view.name === 'account';
   const myWave = view.name === 'wave';
+  document.body.dataset.view = view.name;
   for (const item of document.querySelectorAll('[data-view]')) {
     if (item.dataset.view === view.name) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
@@ -386,15 +387,16 @@ function render(keepFocus = false) {
     button.setAttribute('aria-pressed', String(button.dataset.collection === view.genre));
   }
   const waveButton = $('#start-wave');
-  waveButton.hidden = !myWave;
-  waveButton.disabled = wave?.busy || !account.checked;
-  waveButton.textContent = !account.connected ? 'Войти в SoundCloud' : wave ? 'Обновить волну' : 'Включить волну';
-  $('#heading').textContent = discover ? 'Обзор' : search ? 'Поиск'
-    : myAccount ? 'Мой SoundCloud' : 'Моя волна';
-  $('#subtitle').textContent = discover ? collections[view.genre].name + ' · SoundCloud'
-    : search ? 'Каталог SoundCloud · ' + view.search
-    : myAccount ? account.selected?.title || account.username || 'Библиотека аккаунта'
-    : 'Похожие треки по вашим лайкам и плейлистам';
+  $('#wave-feature').hidden = !(discover || myWave);
+  waveButton.disabled = !account.checked || Boolean(myWave && wave?.busy);
+  $('#wave-button-label').textContent = discover ? (wave ? 'Открыть волну' : 'Слушать волну')
+    : !account.connected ? 'Войти в SoundCloud' : wave ? 'Обновить волну' : 'Слушать волну';
+  $('#heading').textContent = discover ? 'Подборки SoundCloud' : search ? 'Поиск'
+    : myAccount ? 'Мой SoundCloud' : 'Очередь волны';
+  const subtitle = $('#subtitle');
+  subtitle.textContent = discover ? collections[view.genre].name : search ? view.search
+    : myAccount ? account.selected?.title || account.username || 'Библиотека аккаунта' : '';
+  subtitle.hidden = !subtitle.textContent;
 
   const empty = listedTracks().length ? 'В этом списке нет доступных полных треков.'
     : discover ? 'В подборке нет доступных полных треков.' : 'Треки не найдены.';
@@ -784,11 +786,24 @@ $('#search').onsubmit = event => {
   const query = $('#query').value.trim();
   if (query) runSearch(query);
 };
+document.addEventListener('keydown', event => {
+  if (!event.ctrlKey || event.altKey || event.shiftKey || event.code !== 'KeyK' || $('dialog[open]')) return;
+  event.preventDefault();
+  closeTrackMenu();
+  $('#query').focus();
+  $('#query').select();
+});
 $('#more').onclick = () => {
   if (view.name === 'account') loadAccountSection(account.section, account.selected, true);
   else runSearch(view.search, true);
 };
-$('#start-wave').onclick = startWave;
+$('#start-wave').onclick = () => {
+  if (view.name === 'discover') {
+    showWave();
+    if (wave) return;
+  }
+  startWave();
+};
 
 
 function api(url, { signal, ...request } = {}) {
@@ -870,7 +885,7 @@ function renderAccount(shown) {
   }));
 }
 
-async function accountState(autoOpen = false) {
+async function accountState() {
   try {
     const data = await api('/api/status');
     catalogConfigured = data.configured;
@@ -883,7 +898,7 @@ async function accountState(autoOpen = false) {
     }
     account.connected = data.connected;
     account.error = data.error || '';
-    if (account.connected && (autoOpen || wasPending)) {
+    if (account.connected && wasPending) {
       showAccount();
       return;
     }
@@ -1024,6 +1039,6 @@ for (const button of document.querySelectorAll('[data-account-section]')) {
 $('#account-back').onclick = () => loadAccountSection(account.section);
 
 render();
-accountState(true).then(() => {
+accountState().then(() => {
   if (view.name === 'discover' && !view.task) showCollection(view.genre);
 });
