@@ -17,8 +17,9 @@ const view = {
 };
 const account = {
   checked: false, connected: false, pending: false, username: '', section: 'likes',
-  tracks: [], playlists: [], next: null, selected: null, error: '', busy: false, loginUrl: '',
+  tracks: [], playlists: [], next: null, selected: null, error: '', busy: false, loginUrl: '', profilePending: false,
 };
+let pendingApi = Promise.resolve();
 let catalogConfigured = false;
 let playlistPicker;
 let likes = newLikesState();
@@ -191,20 +192,21 @@ function rememberTrackLikes(tracks, fromLikes = false) {
   }
 }
 
-function fetchTrackLikes(urns) {
-  return api('/api/track-likes?' + new URLSearchParams(urns.map(urn => ['urn', urn])));
+function fetchTrackLikes(urns, signal) {
+  return api('/api/track-likes?' + new URLSearchParams(urns.map(urn => ['urn', urn])), { signal });
 }
 
 async function loadVisibleLikes(tracks) {
-  if (!account.connected || likes.loading) return;
+  const signal = view.task?.signal;
+  if (!account.connected || likes.loading || signal?.aborted || view.loading ||
+      (view.name === 'account' && account.busy)) return;
   const state = likes;
   const urns = [...new Set(tracks.filter(track => !track.private && track.urn).map(track => track.urn))]
     .filter(urn => !state.values.has(urn) && !state.checked.has(urn) && !state.writing.has(urn)).slice(0, 30);
   if (!urns.length) return;
   state.loading = true;
-  urns.forEach(urn => state.checked.add(urn));
   try {
-    const { states } = await fetchTrackLikes(urns);
+    const { states } = await fetchTrackLikes(urns, signal);
     if (likes !== state) return;
     for (const urn of urns) {
       if (!state.values.has(urn) && !state.writing.has(urn) && typeof states[urn] === 'boolean') {
@@ -214,6 +216,7 @@ async function loadVisibleLikes(tracks) {
   } catch {
     // A click can still check the individual track and report any error.
   } finally {
+    if (!signal?.aborted) urns.forEach(urn => state.checked.add(urn));
     state.loading = false;
     if (likes === state) {
       updateLikeButtons();
@@ -398,7 +401,9 @@ function render(keepFocus = false) {
   setStatus(myAccount ? (account.connected ? accountMessage() : '')
     : myWave ? waveMessage()
     : view.message || (view.loading ? (search ? 'Идёт поиск…' : 'Загружаем треки SoundCloud…') : tracks.length ? '' : empty));
-  $('#retry').hidden = !discover || !view.message;
+  const retry = $('#retry');
+  retry.textContent = myAccount ? 'Повторить загрузку' : 'Обновить подборку';
+  retry.hidden = !(discover && view.message || myAccount && account.connected && account.error && !account.busy);
   $('#tracks').classList.toggle('grid', search || discover);
   $('#tracks').replaceChildren(...tracks.map((track, index) => trackRow(track, tracks, index)));
   loadVisibleLikes(tracks);
@@ -770,7 +775,10 @@ for (const item of document.querySelectorAll('[data-view]')) {
 for (const item of document.querySelectorAll('[data-collection]')) {
   item.onclick = () => showCollection(item.dataset.collection);
 }
-$('#retry').onclick = () => showCollection(view.genre, true);
+$('#retry').onclick = () => {
+  if (view.name === 'account') loadAccountSection(account.section, account.selected);
+  else showCollection(view.genre, true);
+};
 $('#search').onsubmit = event => {
   event.preventDefault();
   const query = $('#query').value.trim();
@@ -783,15 +791,22 @@ $('#more').onclick = () => {
 $('#start-wave').onclick = startWave;
 
 
-async function api(url, options) {
-  const response = await fetch(url, options);
-  const data = await response.json();
-  if (!response.ok) {
-    const error = new Error(data.error || 'SoundCloud не ответил.');
-    error.status = response.status;
-    throw error;
-  }
-  return data;
+function api(url, { signal, ...request } = {}) {
+  const job = pendingApi.then(async () => {
+    signal?.throwIfAborted();
+    // Rust finishes requests it has accepted even if WebView cancels their fetch.
+    const response = await fetch(url, request);
+    const data = await response.json();
+    signal?.throwIfAborted();
+    if (!response.ok) {
+      const error = new Error(data.error || 'SoundCloud не ответил.');
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  });
+  pendingApi = job.catch(() => {});
+  return job;
 }
 
 function libraryPage(section, signal, urn, next) {
@@ -883,17 +898,21 @@ async function accountState(autoOpen = false) {
 }
 
 function showAccount() {
-  view.task?.abort();
   view.name = 'account';
   view.loading = false;
-  render();
-  if (!account.connected) return;
+  if (!account.connected) {
+    beginTask();
+    render();
+    return;
+  }
+  loadAccountSection(account.section, account.selected);
+  if (account.username || account.profilePending) return;
+  account.profilePending = true;
   api('/api/profile').then(profile => {
     if (!account.connected) return;
     account.username = profile.username || '';
     if (view.name === 'account') render();
-  }).catch(() => {});
-  loadAccountSection(account.section, account.selected);
+  }).catch(() => {}).finally(() => { account.profilePending = false; });
 }
 
 async function loadAccountSection(section, playlist = null, append = false) {
