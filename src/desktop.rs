@@ -47,7 +47,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new();
 
     let window = WindowBuilder::new()
-        .with_title("Rust Desktop Player")
+        .with_title("soundwave")
         .with_inner_size(LogicalSize::new(1150.0, 780.0))
         .with_min_inner_size(LogicalSize::new(480.0, 360.0))
         .build(&event_loop)?;
@@ -159,11 +159,11 @@ pub fn startup_error(error: &str) {
         fn MessageBoxW(owner: *mut c_void, text: *const u16, title: *const u16, flags: u32) -> i32;
     }
 
-    let text: Vec<u16> = format!("Could not start Rust Desktop Player.\n\n{error}")
+    let text: Vec<u16> = format!("Could not start soundwave.\n\n{error}")
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let title: Vec<u16> = "Rust Desktop Player\0".encode_utf16().collect();
+    let title: Vec<u16> = "soundwave\0".encode_utf16().collect();
     // The UTF-16 buffers are NUL-terminated and live through the synchronous call.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10) };
 }

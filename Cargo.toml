@@ -1,6 +1,6 @@
 [package]
-name = "soundcloud-desktop"
-version = "0.7.4"
+name = "soundwave"
+version = "0.8.0"
 edition = "2021"
 license = "MIT"
 publish = false

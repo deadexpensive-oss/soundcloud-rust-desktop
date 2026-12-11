@@ -1,2 +1,2 @@
 @echo off
-start "" "%~dp0soundcloud-desktop.exe" --configure
+start "" "%~dp0soundwave.exe" --configure

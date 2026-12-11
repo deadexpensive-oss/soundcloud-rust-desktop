@@ -35,11 +35,11 @@ pub struct Credentials {
 
 impl Credentials {
     pub fn configure(directory: &Path) -> io::Result<bool> {
-        let caption = wide("SoundCloud API setup");
+        let caption = wide("soundwave · SoundCloud API");
         let message = wide(
             "Enter the application's Client ID as the user name and Client Secret as the password.",
         );
-        let target = wide("Rust Desktop Player");
+        let target = wide("soundwave");
         let info = CREDUI_INFOW {
             cbSize: std::mem::size_of::<CREDUI_INFOW>() as u32,
             hwndParent: null_mut(),
@@ -361,9 +361,8 @@ fn read_callback(stream: &mut TcpStream) -> Option<Url> {
 }
 
 fn html(stream: &mut TcpStream, status: &str, message: &str) {
-    let page = format!(
-        "<!doctype html><meta charset=utf-8><title>Rust Desktop Player</title><p>{message}</p>"
-    );
+    let page =
+        format!("<!doctype html><meta charset=utf-8><title>soundwave</title><p>{message}</p>");
     let _ = write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{page}",

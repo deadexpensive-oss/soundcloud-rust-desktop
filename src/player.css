@@ -53,8 +53,6 @@ h2 { margin: 0 0 16px; }
 .remote-playlist:hover { background:var(--surface); color:var(--accent); }
 .remote-playlist span { color:var(--muted); flex:none; }
 #account-back { margin-bottom: 10px; }
-#playlist-pane { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
-#playlist { max-width: 65%; }
 #tracks { list-style: none; margin: 8px 0 14px; padding: 0; }
 .track { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 9px; border-top: 1px solid var(--border); padding: 6px 3px; }
 .track:hover { background: #191a1d; }
@@ -103,6 +101,12 @@ dialog input, dialog select { width: 100%; }
 #discord-message { color: #ffad95; }
 #more-soundcloud-playlists { margin-top: 8px; }
 #playlist-result { color: var(--accent); margin: 12px 0; }
+#playlist-result.failed { color: #ffad95; }
+#like-status { color: #ffad95; margin: 12px 0; }
+.track-menu { position: fixed; z-index: 3; width: min(230px, calc((100vw - 16px) / 2)); max-height: calc(100vh - 16px); overflow: auto; padding: 4px; background: #222328; border: 1px solid #3b3c43; border-radius: 9px; box-shadow: 0 8px 26px #0009; }
+.track-menu button { display: flex; justify-content: space-between; align-items: center; gap: 5px; width: 100%; padding: 8px 9px; border: 0; border-radius: 5px; background: transparent; text-align: left; overflow-wrap: anywhere; }
+.track-menu button:is(:hover, :focus-within, [aria-expanded="true"]):not(:disabled) { background: #363036; outline-offset: -2px; }
+.track-menu p { color: var(--muted); font-size: 13px; margin: 5px; padding: 4px; }
 @media (max-width: 680px) {
   .shell { display: block; }
   .sidebar { display: flex; align-items: center; gap: 8px; padding: 10px; border: 0; border-bottom: 1px solid var(--border); }

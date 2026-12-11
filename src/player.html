@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rust Desktop Player</title>
+  <title>soundwave</title>
   <link rel="stylesheet" href="/player.css">
   <script defer src="/discord.js"></script>
   <script defer src="/playback.js"></script>
@@ -13,13 +13,11 @@
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <div class="brand"><span class="brand-icon" aria-hidden="true">♪</span> Rust Player</div>
+      <div class="brand"><span class="brand-icon" aria-hidden="true">♪</span> soundwave</div>
       <nav aria-label="Медиатека">
         <button type="button" class="nav" data-view="account"><span aria-hidden="true">◎</span> Мой SoundCloud</button>
         <button type="button" class="nav" data-view="wave"><span aria-hidden="true">≈</span> Моя волна</button>
         <button type="button" class="nav" data-view="discover"><span aria-hidden="true">◈</span> Обзор</button>
-        <button type="button" class="nav" data-view="favorites"><span aria-hidden="true">♡</span> Избранное на ПК</button>
-        <button type="button" class="nav" data-view="playlists"><span aria-hidden="true">≡</span> Плейлисты на ПК</button>
         <button type="button" class="nav" id="discord-settings"><span aria-hidden="true">◉</span> Discord RPC</button>
       </nav>
     </aside>
@@ -68,12 +66,9 @@
         <button id="account-back" type="button" class="secondary" hidden>К плейлистам</button>
         <ul id="account-playlists" aria-label="Плейлисты SoundCloud" hidden></ul>
       </div>
-      <div id="playlist-pane" hidden>
-        <label for="playlist">Мои плейлисты</label>
-        <select id="playlist"></select>
-      </div>
       <p id="status" role="status" hidden></p>
       <p id="playlist-result" role="status" hidden></p>
+      <p id="like-status" role="status" hidden></p>
       <button id="retry" type="button" class="secondary" hidden>Обновить подборку</button>
       <ul id="tracks" aria-label="Треки"></ul>
       <button id="more" class="secondary" type="button" hidden>Показать ещё</button>
@@ -110,6 +105,13 @@
     </div>
     <p id="playback-status" role="status" hidden></p>
   </footer>
+  <div id="track-menu" class="track-menu" role="menu" aria-label="Действия с треком" hidden>
+    <button id="menu-playlists" type="button" role="menuitem" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-controls="track-playlists">Добавить в плейлист <span aria-hidden="true">›</span></button>
+    <button id="menu-like" type="button" role="menuitem" tabindex="-1">Поставить лайк</button>
+    <button id="menu-remove" type="button" role="menuitem" tabindex="-1" hidden>Убрать из плейлиста</button>
+    <button id="menu-queue" type="button" role="menuitem" tabindex="-1">Добавить в очередь</button>
+  </div>
+  <div id="track-playlists" class="track-menu" role="menu" aria-label="Мои плейлисты SoundCloud" hidden></div>
   <dialog id="discord-dialog" aria-labelledby="discord-heading">
     <form method="dialog">
       <h2 id="discord-heading">Активность в Discord</h2>

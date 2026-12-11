@@ -7,7 +7,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use hyper_util::client::proxy::matcher::Matcher;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 use wry::{http::Request, RequestAsyncResponder};
@@ -20,7 +20,7 @@ use crate::{
 mod playback;
 mod playlists;
 use playback::StreamRequest;
-use playlists::PlaylistAddition;
+use playlists::PlaylistEdit;
 
 const API: &str = "https://api.soundcloud.com";
 const TOKEN_URL: &str = "https://secure.soundcloud.com/oauth/token";
@@ -40,7 +40,8 @@ enum Route {
     Disconnect,
     Stream(StreamRequest),
     Resolve(StreamRequest),
-    AddToPlaylist(PlaylistAddition),
+    EditPlaylist(PlaylistEdit),
+    SetTrackLike { id: u64, liked: bool },
     Resource { url: Url, kind: Resource },
 }
 
@@ -48,6 +49,7 @@ enum Route {
 enum Resource {
     Search,
     Related,
+    LikeStates,
     Tracks,
     Playlists,
     Profile,
@@ -214,13 +216,52 @@ impl Api {
                 }
             }
             Route::Disconnect => self.disconnect(responder),
-            Route::AddToPlaylist(addition) => {
+            Route::SetTrackLike { id, liked } => {
                 if self.account.is_none() {
                     fail(responder, 401, "Войдите в аккаунт SoundCloud.");
                     return;
                 }
-                match self.authenticated(|api, header| api.add_to_playlist(&addition, header)) {
-                    Ok(added) => reply(responder, 200, json!({ "added": added })),
+                let result = self.authenticated(|api, header| {
+                    let url = format!("{API}/likes/tracks/soundcloud:tracks:{id}");
+                    let response = if liked {
+                        api.catalog_agent
+                            .post(&url)
+                            .header("Authorization", header)
+                            .send_empty()
+                    } else {
+                        api.catalog_agent
+                            .delete(&url)
+                            .header("Authorization", header)
+                            .call()
+                    }?;
+                    if response.status().is_success() {
+                        Ok(())
+                    } else {
+                        Err(ureq::Error::StatusCode(response.status().as_u16()))
+                    }
+                });
+                match result {
+                    Ok(()) => reply(responder, 200, json!({ "liked": liked })),
+                    Err(error) => {
+                        let (code, message) = describe_error(&error);
+                        fail(responder, code, message);
+                    }
+                }
+            }
+            Route::EditPlaylist(edit) => {
+                if self.account.is_none() {
+                    fail(responder, 401, "Войдите в аккаунт SoundCloud.");
+                    return;
+                }
+                match self.authenticated(|api, header| api.edit_playlist(&edit, header)) {
+                    Ok(changed) => reply(
+                        responder,
+                        200,
+                        json!({
+                            "added": changed && !edit.remove,
+                            "removed": changed && edit.remove,
+                        }),
+                    ),
                     Err(error) => {
                         let (code, message) = match error {
                             ureq::Error::StatusCode(403 | 404) => {
@@ -229,7 +270,7 @@ impl Api {
                             ureq::Error::StatusCode(409) => (409,
                                 "SoundCloud вернул неполный состав плейлиста. Плейлист не изменён."),
                             ureq::Error::StatusCode(412) => (409,
-                                "Плейлист изменился. Повторите добавление."),
+                                "Плейлист изменился. Повторите попытку."),
                             ureq::Error::StatusCode(400 | 422) => (422,
                                 "SoundCloud не принял трек. Проверьте доступ к треку и размер плейлиста."),
                             _ => describe_error(&error),
@@ -337,6 +378,22 @@ impl Api {
         if matches!(kind, Resource::Profile) {
             return Ok(json!({ "username": result.get("username") }));
         }
+        if matches!(kind, Resource::LikeStates) {
+            let tracks = if result.get("urn").is_some() {
+                vec![&result]
+            } else {
+                collection(&result).collect()
+            };
+            let states: serde_json::Map<String, Value> = tracks
+                .into_iter()
+                .filter_map(|item| {
+                    let urn = item.get("urn")?.as_str()?;
+                    let liked = item.get("user_favorite")?.as_bool()?;
+                    Some((urn.to_owned(), json!(liked)))
+                })
+                .collect();
+            return Ok(json!({ "states": states }));
+        }
         let next = result
             .get("next_href")
             .and_then(Value::as_str)
@@ -344,6 +401,11 @@ impl Api {
         let items: Vec<_> = collection(&result)
             .filter_map(|item| match kind {
                 Resource::Playlists => playlist(item),
+                Resource::Search => {
+                    let mut normalized = track(item)?;
+                    normalized["liked"] = item.get("user_favorite").cloned().unwrap_or(Value::Null);
+                    Some(normalized)
+                }
                 _ => track(item),
             })
             .collect();
@@ -552,15 +614,28 @@ fn playlist(value: &Value) -> Option<Value> {
     }))
 }
 
+#[derive(Deserialize)]
+struct TrackLike {
+    urn: String,
+    liked: bool,
+}
+
 fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
     let path = request.uri().path();
     if request.method() == "POST" {
         return match path {
             "/api/login" => Some(Route::Login),
             "/api/disconnect" => Some(Route::Disconnect),
-            "/api/playlist-tracks" => Some(Route::AddToPlaylist(PlaylistAddition::parse(
-                request.body(),
-            )?)),
+            "/api/playlist-tracks" => {
+                Some(Route::EditPlaylist(PlaylistEdit::parse(request.body())?))
+            }
+            "/api/track-likes" if request.body().len() <= 256 => {
+                let action: TrackLike = serde_json::from_slice(request.body()).ok()?;
+                Some(Route::SetTrackLike {
+                    id: urn_id(&action.urn, "soundcloud:tracks:")?,
+                    liked: action.liked,
+                })
+            }
             _ => None,
         };
     }
@@ -585,6 +660,36 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         }
         "/api/resolve" => return Some(Route::Resolve(StreamRequest::new(param("url")?, None)?)),
         "/api/catalog" => ("/tracks".to_owned(), Resource::Search),
+        "/api/track-likes" => {
+            let mut ids = Vec::new();
+            for (_, urn) in params.iter().filter(|(key, _)| key == "urn") {
+                if ids.len() == 30 {
+                    return None;
+                }
+                ids.push(urn_id(urn, "soundcloud:tracks:")?);
+            }
+            let first = ids.first()?;
+            if ids.len() == 1 {
+                (
+                    format!("/tracks/soundcloud:tracks:{first}"),
+                    Resource::LikeStates,
+                )
+            } else {
+                let urns = ids
+                    .iter()
+                    .map(|id| format!("soundcloud:tracks:{id}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mut url = Url::parse(&format!("{API}/tracks")).ok()?;
+                url.query_pairs_mut()
+                    .append_pair("urns", &urns)
+                    .append_pair("limit", &ids.len().to_string());
+                return Some(Route::Resource {
+                    url,
+                    kind: Resource::LikeStates,
+                });
+            }
+        }
         "/api/related" => {
             let id = urn_id(param("urn")?, "soundcloud:tracks:")?;
             (
@@ -612,7 +717,9 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         _ => return None,
     };
     let mut url = Url::parse(&format!("{API}{path}")).ok()?;
-    if !matches!(kind, Resource::Profile) && !path.ends_with("/recently-played/tracks") {
+    if !matches!(kind, Resource::Profile | Resource::LikeStates)
+        && !path.ends_with("/recently-played/tracks")
+    {
         let limit = if matches!(kind, Resource::Related) {
             "8"
         } else {

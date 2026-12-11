@@ -1,6 +1,7 @@
 'use strict';
 
 const audio = document.querySelector('#audio-output');
+const systemMedia = navigator.mediaSession;
 const playback = {
   queue: [], index: -1, controller: null, hls: null, ready: false, fromAccount: false,
   shuffle: false, repeat: 'off', shuffledQueue: null, shuffledOrder: [],
@@ -107,9 +108,14 @@ function stopPlayback() {
   playback.fromAccount = false;
   playback.shuffledQueue = null;
   playback.shuffledOrder = [];
+  if (systemMedia) {
+    systemMedia.metadata = null;
+    systemMedia.playbackState = 'none';
+  }
   $('#now-playing').hidden = true;
   document.body.classList.remove('has-player');
   stopWave();
+  updateQueueButtons();
 }
 
 function playbackPosition() {
@@ -129,6 +135,9 @@ function updatePlayButton() {
   const button = $('#toggle-play');
   button.textContent = audio.paused ? '▶' : '⏸';
   button.setAttribute('aria-label', audio.paused ? 'Воспроизвести' : 'Пауза');
+  if (systemMedia) {
+    systemMedia.playbackState = playback.index < 0 ? 'none' : audio.paused ? 'paused' : 'playing';
+  }
 }
 
 function updateQueueButtons() {
@@ -137,11 +146,19 @@ function updateQueueButtons() {
   const wrap = playback.repeat === 'all' && order.length > 0;
   $('#previous').disabled = position <= 0 && !wrap;
   $('#next').disabled = !order[position + 1] && !wrap && !canRefillWave(wave);
+  if (systemMedia) {
+    systemMedia.setActionHandler('previoustrack', $('#previous').disabled ? null : previousTrack);
+    systemMedia.setActionHandler('nexttrack', $('#next').disabled ? null : nextTrack);
+  }
 }
 
 function showPlayingTrack(track) {
   $('#playing-title').textContent = track.title;
   $('#playing-artist').textContent = track.artist;
+  if (systemMedia) {
+    systemMedia.metadata = new MediaMetadata(track.private
+      ? { title: 'soundwave' } : { title: track.title, artist: track.artist });
+  }
   const artwork = $('#playing-artwork');
   artwork.hidden = !track.artwork;
   if (track.artwork) artwork.src = track.artwork;
@@ -157,6 +174,29 @@ function showPlayingTrack(track) {
   playbackPosition();
   if (view.name === 'wave') render(true);
   else updatePlaybackHighlight();
+}
+
+function previousTrack() { return advancePlayback(-1); }
+function nextTrack() { return advancePlayback(); }
+
+function enqueueTrack(track) {
+  const shuffled = playback.shuffle ? playbackOrder() : null;
+  const queued = { ...track };
+  if (shuffled) {
+    const position = shuffled.indexOf(playback.queue[playback.index]);
+    shuffled.splice(position + 1, 0, queued);
+  }
+  playback.queue.splice(playback.index + 1, 0, queued);
+  playback.fromAccount ||= track.private;
+  if (playback.index < 0) {
+    playback.index = 0;
+    playbackStatus('');
+    $('#toggle-play').disabled = false;
+    showPlayingTrack(queued);
+  } else {
+    updateQueueButtons();
+    if (view.name === 'wave') render(true);
+  }
 }
 
 async function advancePlayback(direction = 1, allowWrap = true) {
@@ -298,13 +338,19 @@ document.addEventListener('DOMContentLoaded', () => {
     renderPlaybackModes();
   };
   renderPlaybackModes();
-  $('#previous').onclick = () => advancePlayback(-1);
-  $('#next').onclick = () => advancePlayback();
+  $('#previous').onclick = previousTrack;
+  $('#next').onclick = nextTrack;
   $('#toggle-play').onclick = () => {
     if (!playback.ready) playAt(playback.index);
     else if (audio.paused) tryPlay(playback.controller.signal);
     else audio.pause();
   };
+  if (systemMedia) {
+    systemMedia.setActionHandler('play', () => {
+      if (audio.paused && playback.index >= 0) $('#toggle-play').click();
+    });
+    systemMedia.setActionHandler('pause', () => audio.pause());
+  }
   $('#playing-artwork').onerror = event => { event.target.hidden = true; };
   audio.addEventListener('play', () => {
     updatePlayButton();

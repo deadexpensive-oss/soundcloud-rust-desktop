@@ -10,12 +10,9 @@ const collections = {
   metal: { name: 'Buzzing Metal', slug: 'buzzing-playlists/sets/buzzing-metal' },
   chill: { name: 'Chill Music', slug: 'good_playlists/sets/chill-music' },
 };
-const libraryKey = 'soundcloud-library-v2';
 const cache = new Map();
-const resolvedBookmarks = new Map();
-const library = readLibrary();
 const view = {
-  name: 'discover', genre: 'electronic', playlist: library.playlists[0]?.id,
+  name: 'discover', genre: 'electronic',
   search: '', results: [], next: null, message: '', loading: false, task: null,
 };
 const account = {
@@ -24,6 +21,8 @@ const account = {
 };
 let catalogConfigured = false;
 let playlistPicker;
+let likes = newLikesState();
+let trackMenu;
 
 function soundUrl(value) {
   try {
@@ -67,6 +66,7 @@ function normalizeTrack(raw) {
     url,
     urn,
     playable,
+    liked: typeof raw.liked === 'boolean' ? raw.liked : null,
     access: ['playable', 'preview', 'blocked'].includes(raw.access) ? raw.access : null,
     private: raw.private === true || new URL(url).searchParams.has('secret_token'),
     title: raw.title,
@@ -83,39 +83,6 @@ function uniqueTracks(tracks) {
 
 function isFullTrack(track) {
   return track.playable && track.access === 'playable';
-}
-
-function readLibrary() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(libraryKey) || 'null');
-    if (raw && Array.isArray(raw.favorites) && Array.isArray(raw.playlists)) {
-      return {
-        favorites: uniqueTracks(raw.favorites.map(item => normalizeTrack(item))),
-        playlists: raw.playlists
-          .filter(p => p && typeof p.id === 'string' && typeof p.name === 'string' && Array.isArray(p.tracks))
-          .map(p => ({ id: p.id, name: p.name, tracks: uniqueTracks(p.tracks.map(item => normalizeTrack(item))) })),
-      };
-    }
-    const old = JSON.parse(localStorage.getItem('soundcloud-library-v1') || '[]');
-    const favorites = Array.isArray(old) ? old.filter(link => typeof link === 'string').map(link => {
-      const url = soundUrl(link);
-      if (!url) return null;
-      const parts = new URL(url).pathname.split('/').filter(Boolean);
-      return normalizeTrack({ url, artist: parts[0], title: parts.at(-1).replaceAll('-', ' ') });
-    }) : [];
-    return { favorites: uniqueTracks(favorites), playlists: [] };
-  } catch {
-    return { favorites: [], playlists: [] };
-  }
-}
-
-function saveLibrary() {
-  try {
-    localStorage.setItem(libraryKey, JSON.stringify(library));
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function setStatus(message) {
@@ -135,7 +102,9 @@ async function collectionTracks(key, signal) {
 
 function beginTask() {
   view.task?.abort();
+  closeTrackMenu();
   $('#playlist-result').hidden = true;
+  $('#like-status').hidden = true;
   view.task = new AbortController();
   return view.task.signal;
 }
@@ -160,19 +129,6 @@ async function showCollection(key, refresh = false) {
   }
 }
 
-function searchLocal(query) {
-  const terms = query.toLocaleLowerCase().split(/\s+/u);
-  const tracks = uniqueTracks([
-    ...Array.from(cache.values()).flat(),
-    ...library.favorites,
-    ...library.playlists.flatMap(playlist => playlist.tracks),
-  ]);
-  return tracks.filter(track => {
-    const text = (track.title + ' ' + track.artist).toLocaleLowerCase();
-    return terms.every(term => text.includes(term));
-  });
-}
-
 async function runSearch(query, append = false) {
   const signal = beginTask();
   const next = append ? view.next : null;
@@ -182,20 +138,18 @@ async function runSearch(query, append = false) {
   view.loading = true;
   if (!append) {
     view.next = null;
-    view.results = searchLocal(query);
+    view.results = [];
   }
   render();
   try {
-    if (catalogConfigured) {
-      const params = new URLSearchParams({ q: query });
-      if (next) params.set(next.key, next.value);
-      const data = await api('/api/catalog?' + params, { signal });
-      signal.throwIfAborted();
-      const tracks = data.tracks.map(normalizeTrack);
-      view.results = uniqueTracks(append ? [...view.results, ...tracks] : tracks);
-      view.next = data.next;
-      if (!append) await resolveBookmarks(view.results, signal);
-    }
+    const params = new URLSearchParams({ q: query });
+    if (next) params.set(next.key, next.value);
+    const data = await api('/api/catalog?' + params, { signal });
+    signal.throwIfAborted();
+    const tracks = uniqueTracks(data.tracks.map(normalizeTrack));
+    rememberTrackLikes(tracks);
+    view.results = uniqueTracks(append ? [...view.results, ...tracks] : tracks);
+    view.next = data.next;
   } catch (error) {
     if (!signal.aborted) view.message = error.message;
   } finally {
@@ -204,10 +158,6 @@ async function runSearch(query, append = false) {
       render(true);
     }
   }
-}
-
-function selectedPlaylist() {
-  return library.playlists.find(playlist => playlist.id === view.playlist);
 }
 
 function listedTracks() {
@@ -220,52 +170,54 @@ function listedTracks() {
       const position = order.indexOf(playback.queue[playback.index]);
       return order.slice(Math.max(0, position - 3), position + 25);
     }
-    case 'favorites': return library.favorites;
-    case 'playlists': return selectedPlaylist()?.tracks || [];
     case 'search': return view.results;
     default: return [];
   }
 }
 
 function visibleTracks() {
-  return listedTracks().map(track => resolvedBookmarks.get(track.url) ?? track).filter(isFullTrack);
+  return listedTracks().filter(isFullTrack);
 }
 
-async function resolveBookmarks(tracks, signal) {
-  for (const bookmark of tracks.filter(track => track.access === null)) {
-    signal.throwIfAborted();
-    if (resolvedBookmarks.has(bookmark.url)) continue;
-    const data = await api('/api/resolve?' + new URLSearchParams({ url: bookmark.url }), { signal })
-      .catch(error => {
-        if (error.status === 404) return {};
-        throw error;
-      });
-    signal.throwIfAborted();
-    const track = normalizeTrack(data.track);
-    const confirmed = track && isFullTrack(track) ? { ...track, url: bookmark.url }
-      : data.tracks?.length ? { ...bookmark, playable: true, access: 'playable' }
-      : null;
-    resolvedBookmarks.set(bookmark.url, confirmed);
-    if (confirmed) render(true);
+function newLikesState() {
+  return { values: new Map(), checked: new Set(), writing: new Set(), loading: false };
+}
+
+function rememberTrackLikes(tracks, fromLikes = false) {
+  if (!account.connected) return;
+  for (const track of tracks) {
+    if (!track.urn || likes.writing.has(track.urn)) continue;
+    if (fromLikes || track.liked !== null) likes.values.set(track.urn, fromLikes || track.liked);
   }
 }
 
-async function showLocalLibrary(name) {
-  const signal = beginTask();
-  view.name = name;
-  view.message = '';
-  const tracks = listedTracks();
-  view.loading = catalogConfigured && tracks.some(track => track.access === null && !resolvedBookmarks.has(track.url));
-  render();
-  if (!view.loading) return;
+function fetchTrackLikes(urns) {
+  return api('/api/track-likes?' + new URLSearchParams(urns.map(urn => ['urn', urn])));
+}
+
+async function loadVisibleLikes(tracks) {
+  if (!account.connected || likes.loading) return;
+  const state = likes;
+  const urns = [...new Set(tracks.filter(track => !track.private && track.urn).map(track => track.urn))]
+    .filter(urn => !state.values.has(urn) && !state.checked.has(urn) && !state.writing.has(urn)).slice(0, 30);
+  if (!urns.length) return;
+  state.loading = true;
+  urns.forEach(urn => state.checked.add(urn));
   try {
-    await resolveBookmarks(tracks, signal);
-  } catch (error) {
-    if (!signal.aborted) view.message = error.message;
+    const { states } = await fetchTrackLikes(urns);
+    if (likes !== state) return;
+    for (const urn of urns) {
+      if (!state.values.has(urn) && !state.writing.has(urn) && typeof states[urn] === 'boolean') {
+        state.values.set(urn, states[urn]);
+      }
+    }
+  } catch {
+    // A click can still check the individual track and report any error.
   } finally {
-    if (!signal.aborted) {
-      view.loading = false;
-      render(true);
+    state.loading = false;
+    if (likes === state) {
+      updateLikeButtons();
+      loadVisibleLikes(visibleTracks());
     }
   }
 }
@@ -287,23 +239,62 @@ function action(symbol, label, active) {
   return button;
 }
 
-function favoriteButton(track, tracks, index) {
-  const liked = library.favorites.some(favorite => favorite.url === track.url);
-  const like = action(liked ? '♥' : '♡', liked ? 'Убрать из избранного' : 'В избранное', liked);
-  like.onclick = () => {
-    library.favorites = liked ? library.favorites.filter(item => item.url !== track.url) : [...library.favorites, track];
-    const saved = saveLibrary();
-    if (view.name === 'favorites') {
-      render();
-      ($('#tracks li:nth-child(' + (index + 1) + ') button') || $('[data-view="favorites"]')).focus();
-    } else {
-      like.replaceWith(trackRow(track, tracks, index).children[2]);
-      document.activeElement?.focus();
-    }
-    if (!saved) setStatus('Избранное сохранено только до закрытия приложения.');
-  };
+function updateLikeButton(button) {
+  const { urn } = button.dataset;
+  const liked = account.connected && likes.values.get(urn) === true;
+  const label = liked ? 'Убрать лайк в SoundCloud' : 'Поставить лайк в SoundCloud';
+  button.textContent = liked ? '♥' : '♡';
+  button.setAttribute('aria-label', label);
+  button.setAttribute('aria-pressed', String(liked));
+  button.title = button.dataset.private === 'true' ? 'Приватный трек SoundCloud' : label;
+  button.disabled = !urn || button.dataset.private === 'true' || likes.writing.has(urn);
+}
 
-  return like;
+function updateLikeButtons() {
+  document.querySelectorAll('.track-like').forEach(updateLikeButton);
+  if (trackMenu) updateMenuLike();
+}
+
+async function setTrackLike(track) {
+  if (!account.connected) {
+    if (catalogConfigured) account.error = 'Войдите в SoundCloud, чтобы ставить лайки.';
+    showAccount();
+    return;
+  }
+  const { urn } = track;
+  const state = likes;
+  if (!urn || track.private || state.writing.has(urn)) return;
+  state.writing.add(urn);
+  $('#like-status').hidden = true;
+  updateLikeButtons();
+  try {
+    let liked = state.values.get(urn);
+    if (liked === undefined) {
+      const { states } = await fetchTrackLikes([urn]);
+      liked = states[urn];
+      if (typeof liked !== 'boolean') throw new Error('SoundCloud не вернул статус лайка. Повторите попытку.');
+    }
+    if (likes !== state || !account.connected) return;
+    const result = await api('/api/track-likes', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urn, liked: !liked }),
+    });
+    if (likes !== state || !account.connected) return;
+    state.values.set(urn, result.liked);
+    if (view.name === 'account' && account.section === 'likes' && !account.selected) {
+      if (!result.liked) account.tracks = account.tracks.filter(item => item.urn !== urn);
+      loadAccountSection('likes');
+    }
+  } catch (error) {
+    if (likes === state) {
+      const status = $('#like-status');
+      status.textContent = error.message;
+      status.hidden = false;
+    }
+  } finally {
+    state.writing.delete(urn);
+    if (likes === state) updateLikeButtons();
+  }
 }
 
 function trackRow(track, tracks, index) {
@@ -337,9 +328,21 @@ function trackRow(track, tracks, index) {
   artist.textContent = track.artist;
   text.append(title, artist);
   play.append(cover, text);
+  play.setAttribute('aria-haspopup', 'menu');
+  row.oncontextmenu = event => {
+    event.preventDefault();
+    const bounds = play.getBoundingClientRect();
+    openTrackMenu(track, play, event.clientX || bounds.left, event.clientY || bounds.bottom);
+  };
+  play.onkeydown = event => {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    event.preventDefault();
+    const bounds = play.getBoundingClientRect();
+    openTrackMenu(track, play, bounds.left, bounds.bottom);
+  };
   play.onclick = () => {
     if (view.name === 'wave') {
-      playAt(playback.queue.findIndex(item => item.url === track.url));
+      playAt(playback.queue.indexOf(track));
       return;
     }
     stopWave();
@@ -351,23 +354,14 @@ function trackRow(track, tracks, index) {
   const length = document.createElement('span');
   length.className = 'duration';
   length.textContent = durationText(track.duration);
-  const like = favoriteButton(track, tracks, index);
-  like.disabled = track.private;
-  if (track.private) like.title = 'Приватный трек остаётся в библиотеке SoundCloud';
-  const inPlaylist = view.name === 'playlists';
-  const more = action(inPlaylist ? '−' : '+', inPlaylist ? 'Удалить из плейлиста на ПК' : 'Добавить в плейлист SoundCloud');
-  more.onclick = () => {
-    if (!inPlaylist) {
-      openSoundCloudPlaylist(track);
-      return;
-    }
-    const playlist = selectedPlaylist();
-    playlist.tracks = playlist.tracks.filter(item => item.url !== track.url);
-    const saved = saveLibrary();
-    render();
-    ($('#tracks li:nth-child(' + (index + 1) + ') button') || $('#playlist')).focus();
-    if (!saved) setStatus('Изменения сохранены только до закрытия приложения.');
-  };
+  const like = action('♡', 'Поставить лайк в SoundCloud', false);
+  like.classList.add('track-like');
+  like.dataset.urn = track.urn || '';
+  like.dataset.private = String(track.private);
+  updateLikeButton(like);
+  like.onclick = () => setTrackLike(track);
+  const more = action('+', 'Добавить в плейлист SoundCloud');
+  more.onclick = () => openSoundCloudPlaylist(track);
   row.append(play, length, like, more);
   return row;
 }
@@ -376,7 +370,6 @@ function render(keepFocus = false) {
   const focused = keepFocus ? document.activeElement : null;
   const tracks = visibleTracks();
   const discover = view.name === 'discover';
-  const playlists = view.name === 'playlists';
   const search = view.name === 'search';
   const myAccount = view.name === 'account';
   const myWave = view.name === 'wave';
@@ -393,55 +386,261 @@ function render(keepFocus = false) {
   waveButton.hidden = !myWave;
   waveButton.disabled = wave?.busy || !account.checked;
   waveButton.textContent = !account.connected ? 'Войти в SoundCloud' : wave ? 'Обновить волну' : 'Включить волну';
-  $('#playlist-pane').hidden = !playlists || !library.playlists.length;
-  if (playlists) {
-    const select = $('#playlist');
-    select.replaceChildren(...library.playlists.map(playlist => new Option(playlist.name, playlist.id)));
-    select.value = view.playlist || '';
-  }
-  $('#heading').textContent = discover ? 'Обзор' : playlists ? 'Плейлисты' : search ? 'Поиск'
-    : myAccount ? 'Мой SoundCloud' : myWave ? 'Моя волна' : 'Избранное';
+  $('#heading').textContent = discover ? 'Обзор' : search ? 'Поиск'
+    : myAccount ? 'Мой SoundCloud' : 'Моя волна';
   $('#subtitle').textContent = discover ? collections[view.genre].name + ' · SoundCloud'
-    : playlists ? selectedPlaylist()?.name || 'Моя медиатека'
-    : search ? (catalogConfigured ? 'Каталог SoundCloud' : 'Моя медиатека') + ' · ' + view.search
+    : search ? 'Каталог SoundCloud · ' + view.search
     : myAccount ? account.selected?.title || account.username || 'Библиотека аккаунта'
-    : myWave ? 'Похожие треки по вашим лайкам и плейлистам'
-    : 'Моя медиатека';
+    : 'Похожие треки по вашим лайкам и плейлистам';
 
   const empty = listedTracks().length ? 'В этом списке нет доступных полных треков.'
-    : discover ? 'В подборке нет доступных полных треков.' : playlists ? 'Здесь пока нет треков на ПК.'
-    : search ? 'Треки не найдены.' : 'Отметьте трек сердцем, и он появится здесь.';
+    : discover ? 'В подборке нет доступных полных треков.' : 'Треки не найдены.';
   setStatus(myAccount ? (account.connected ? accountMessage() : '')
     : myWave ? waveMessage()
     : view.message || (view.loading ? (search ? 'Идёт поиск…' : 'Загружаем треки SoundCloud…') : tracks.length ? '' : empty));
   $('#retry').hidden = !discover || !view.message;
   $('#tracks').classList.toggle('grid', search || discover);
   $('#tracks').replaceChildren(...tracks.map((track, index) => trackRow(track, tracks, index)));
+  loadVisibleLikes(tracks);
   $('#more').hidden = !(search && view.next || myAccount && account.next);
   $('#more').disabled = view.loading || (myAccount && account.busy);
   if (focused?.isConnected && !focused.hidden && !focused.disabled) focused.focus();
 }
 
 function updatePlaybackHighlight() {
-  const selected = playback.queue[playback.index]?.url;
+  const selected = playback.queue[playback.index];
   const tracks = visibleTracks();
   document.querySelectorAll('.track-play').forEach((button, index) => {
-    button.setAttribute('aria-current', String(tracks[index]?.url === selected));
+    const active = selected && (view.name === 'wave' ? tracks[index] === selected : tracks[index]?.url === selected.url);
+    button.setAttribute('aria-current', String(Boolean(active)));
   });
 }
+
+function closePlaylistSubmenu() {
+  if (!trackMenu) return;
+  $('#track-playlists').hidden = true;
+  $('#menu-playlists').setAttribute('aria-expanded', 'false');
+}
+
+function closeTrackMenu(restoreFocus = false) {
+  if (!trackMenu) return;
+  const { trigger, controller } = trackMenu;
+  controller.abort();
+  closePlaylistSubmenu();
+  $('#track-menu').hidden = true;
+  trackMenu = null;
+  if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+}
+
+function placeMenu(menu, x, y) {
+  menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + 'px';
+}
+
+function positionPlaylistSubmenu() {
+  const parent = $('#track-menu');
+  const submenu = $('#track-playlists');
+  const bounds = parent.getBoundingClientRect();
+  const width = submenu.offsetWidth;
+  let x = bounds.right - 1;
+  if (x + width > innerWidth - 8) {
+    if (bounds.left - width >= 8) x = bounds.left - width + 1;
+    else {
+      placeMenu(parent, innerWidth - bounds.width - width - 8, bounds.top);
+      x = parent.getBoundingClientRect().right - 1;
+    }
+  }
+  placeMenu(submenu, x, bounds.top);
+}
+
+function updateMenuLike() {
+  const { urn, private: privateTrack } = trackMenu.track;
+  const button = $('#menu-like');
+  const liked = likes.values.get(urn);
+  button.textContent = liked ? 'Убрать лайк' : account.connected && liked === undefined
+    ? 'Лайк в SoundCloud' : 'Поставить лайк';
+  button.disabled = !urn || privateTrack || likes.writing.has(urn);
+}
+
+function openTrackMenu(track, trigger, x, y) {
+  closeTrackMenu();
+  const playlist = view.name === 'account' && account.section === 'playlists' ? account.selected : null;
+  trackMenu = { track, trigger, playlist, controller: new AbortController(), lists: [], next: null, loaded: false, loading: false, error: '' };
+  $('#menu-remove').hidden = !playlist || !track.urn;
+  updateMenuLike();
+  const menu = $('#track-menu');
+  menu.hidden = false;
+  placeMenu(menu, x, y);
+  $('#menu-playlists').focus({ preventScroll: true });
+}
+
+function playlistMenuRows(state) {
+  const menu = $('#track-playlists');
+  function button(label, callback) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.role = 'menuitem';
+    item.tabIndex = -1;
+    item.textContent = label;
+    item.onclick = callback;
+    return item;
+  }
+  const rows = state.lists.map(list => button(list.title, () => changePlaylistFromMenu(state.track, list)));
+  if (!account.connected) rows.push(button('Войти в SoundCloud', () => {
+    closeTrackMenu();
+    showAccount();
+  }));
+  else if (state.loading || state.error) {
+    const message = document.createElement('p');
+    message.textContent = state.loading ? 'Загружаем плейлисты…' : state.error;
+    rows.push(message);
+    if (state.error) rows.push(button('Повторить', () => fetchPlaylistSubmenu(state)));
+  } else {
+    if (state.next) rows.push(button('Ещё плейлисты', () => fetchPlaylistSubmenu(state)));
+    rows.push(button('Новый плейлист…', () => {
+      closeTrackMenu();
+      openSoundCloudPlaylist(state.track, true);
+    }));
+  }
+  const hadFocus = menu.contains(document.activeElement);
+  menu.replaceChildren(...rows);
+  if (menu.hidden) return;
+  positionPlaylistSubmenu();
+  if (hadFocus || state.focusPlaylist) menu.querySelector('button')?.focus();
+}
+
+async function fetchPlaylistSubmenu(state) {
+  if (state.loading) return;
+  state.loading = true;
+  state.error = '';
+  playlistMenuRows(state);
+  try {
+    const { playlists, next } = await libraryPage('playlists', state.controller.signal, null, state.next);
+    state.lists = [...new Map([...state.lists, ...playlists].map(playlist => [playlist.urn, playlist])).values()];
+    state.next = next;
+    state.loaded = true;
+  } catch (error) {
+    state.error = error.message;
+  } finally {
+    state.loading = false;
+    if (trackMenu === state) playlistMenuRows(state);
+  }
+}
+
+function openPlaylistSubmenu(focus = false) {
+  const state = trackMenu;
+  if (!state) return;
+  state.focusPlaylist = focus;
+  $('#track-playlists').hidden = false;
+  $('#menu-playlists').setAttribute('aria-expanded', 'true');
+  if (account.connected && !state.loaded && !state.loading && !state.error) fetchPlaylistSubmenu(state);
+  else playlistMenuRows(state);
+}
+
+$('#menu-playlists').onpointerenter = () => openPlaylistSubmenu();
+$('#menu-playlists').onclick = () => openPlaylistSubmenu(true);
+for (const item of document.querySelectorAll('#track-menu button:not(#menu-playlists)')) {
+  item.onpointerenter = closePlaylistSubmenu;
+}
+$('#menu-like').onclick = () => {
+  const { track } = trackMenu;
+  closeTrackMenu(true);
+  setTrackLike(track);
+};
+$('#menu-remove').onclick = () => {
+  const { track, playlist } = trackMenu;
+  changePlaylistFromMenu(track, playlist, true);
+};
+$('#menu-queue').onclick = () => {
+  const { track } = trackMenu;
+  closeTrackMenu(true);
+  enqueueTrack(track);
+  playlistResult('Трек добавлен в очередь.');
+};
+document.addEventListener('pointerdown', event => {
+  if (!event.target.closest('.track-menu')) closeTrackMenu();
+});
+document.addEventListener('contextmenu', event => {
+  if (!event.target.closest('.track, input')) {
+    event.preventDefault();
+    if (!event.target.closest('.track-menu')) closeTrackMenu();
+  }
+});
+window.addEventListener('resize', () => closeTrackMenu());
+window.addEventListener('scroll', event => {
+  if (!event.target.closest?.('.track-menu')) closeTrackMenu();
+}, true);
+document.addEventListener('keydown', event => {
+  if (!trackMenu) return;
+  const menu = event.target.closest('.track-menu');
+  if (event.key === 'Escape' || event.key === 'Tab') {
+    if (event.key === 'Escape') event.preventDefault();
+    closeTrackMenu(true);
+    return;
+  }
+  if (!menu) return;
+  if (event.key === 'ArrowRight' && event.target.id === 'menu-playlists') openPlaylistSubmenu(true);
+  else if (event.key === 'ArrowLeft' && menu.id === 'track-playlists') {
+    closePlaylistSubmenu();
+    $('#menu-playlists').focus();
+  } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+    const items = [...menu.querySelectorAll('button:not(:disabled):not([hidden])')];
+    const index = items.indexOf(document.activeElement);
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    items[(index + step + items.length) % items.length]?.focus();
+  } else return;
+  event.preventDefault();
+});
 
 function playlistMessage(message) {
   $('#playlist-message').textContent = message;
   $('#playlist-message').hidden = !message;
 }
 
-function openSoundCloudPlaylist(track) {
+function playlistResult(message, failed = false) {
+  const status = $('#playlist-result');
+  status.textContent = message;
+  status.classList.toggle('failed', failed);
+  status.hidden = false;
+}
+
+async function editPlaylistTrack(track, destination, signal) {
+  let urn = track.urn;
+  if (!urn) {
+    const data = await api('/api/resolve?' + new URLSearchParams({ url: track.url }), { signal });
+    urn = data.track?.urn;
+    if (!urn) throw new Error('SoundCloud не нашёл эту запись в каталоге.');
+  }
+  return api('/api/playlist-tracks', {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...destination, track: urn }),
+  });
+}
+
+async function changePlaylistFromMenu(track, playlist, remove = false) {
+  closeTrackMenu(true);
+  playlistResult('Сохраняем в SoundCloud…');
+  try {
+    const result = await editPlaylistTrack(track, { playlist: playlist.urn, ...(remove ? { remove } : {}) });
+    if (view.name === 'account' && account.selected?.urn === playlist.urn) {
+      await loadAccountSection(account.section, account.selected);
+    }
+    const name = '«' + playlist.title + '»';
+    playlistResult(remove
+      ? (result.removed ? 'Трек убран из ' + name + '.' : 'В ' + name + ' уже нет этого трека.')
+      : (result.added ? 'Трек добавлен в ' + name + '.' : 'Трек уже есть в ' + name + '.'));
+  } catch (error) {
+    playlistResult(error.message, true);
+  }
+}
+
+function openSoundCloudPlaylist(track, create = false) {
   if (!account.connected) {
     if (catalogConfigured) account.error = 'Войдите в SoundCloud, чтобы добавлять треки в свои плейлисты.';
     showAccount();
     return;
   }
-  playlistPicker = { track, controller: new AbortController(), next: null, saving: false };
+  playlistPicker = { track, create, controller: new AbortController(), next: null, saving: false };
   const select = $('#soundcloud-playlist');
   select.replaceChildren();
   $('#playlist-title').value = '';
@@ -469,6 +668,10 @@ async function loadPlaylistChoices(picker) {
     }
     if (![...select.options].some(option => option.value === 'new')) {
       select.add(new Option('Новый приватный плейлист', 'new'));
+    }
+    if (picker.create) {
+      select.value = 'new';
+      picker.create = false;
     }
     picker.next = data.next;
     more.hidden = !picker.next;
@@ -530,26 +733,15 @@ $('#soundcloud-playlist-dialog form').onsubmit = async event => {
   picker.saving = true;
   playlistMessage('Сохраняем в SoundCloud…');
   try {
-    let urn = picker.track.urn;
-    if (!urn) {
-      const data = await api('/api/resolve?' + new URLSearchParams({ url: picker.track.url }), { signal });
-      urn = data.track?.urn;
-      if (!urn) throw new Error('SoundCloud не нашёл эту запись в каталоге.');
-    }
-    const result = await api('/api/playlist-tracks', {
-      method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...(isNew ? { title } : { playlist: option.value }), track: urn }),
-    });
+    const result = await editPlaylistTrack(picker.track, isNew ? { title } : { playlist: option.value }, signal);
     signal.throwIfAborted();
     dialog.close();
     if (result.added && view.name === 'account' && (account.selected?.urn === option.value ||
         (isNew && account.section === 'playlists' && !account.selected))) {
       loadAccountSection(account.section, account.selected);
     }
-    const status = $('#playlist-result');
-    status.textContent = result.added ? 'Трек добавлен в «' + (isNew ? title : option.text) + '» в SoundCloud.'
-      : 'Трек уже есть в «' + option.text + '» в SoundCloud.';
-    status.hidden = false;
+    playlistResult(result.added ? 'Трек добавлен в «' + (isNew ? title : option.text) + '» в SoundCloud.'
+      : 'Трек уже есть в «' + option.text + '» в SoundCloud.');
   } catch (error) {
     if (!signal.aborted) playlistMessage(error.message);
   } finally {
@@ -573,7 +765,6 @@ for (const item of document.querySelectorAll('[data-view]')) {
       showCollection(view.genre);
       return;
     }
-    showLocalLibrary(item.dataset.view);
   };
 }
 for (const item of document.querySelectorAll('[data-collection]')) {
@@ -588,10 +779,6 @@ $('#search').onsubmit = event => {
 $('#more').onclick = () => {
   if (view.name === 'account') loadAccountSection(account.section, account.selected, true);
   else runSearch(view.search, true);
-};
-$('#playlist').onchange = event => {
-  view.playlist = event.target.value;
-  showLocalLibrary('playlists');
 };
 $('#start-wave').onclick = startWave;
 
@@ -677,7 +864,7 @@ async function accountState(autoOpen = false) {
     account.loginUrl = data.authorization_url || '';
     if (account.connected !== data.connected) {
       cache.clear();
-      resolvedBookmarks.clear();
+      likes = newLikesState();
     }
     account.connected = data.connected;
     account.error = data.error || '';
@@ -730,7 +917,8 @@ async function loadAccountSection(section, playlist = null, append = false) {
       const lists = append ? [...account.playlists, ...data.playlists] : data.playlists;
       account.playlists = [...new Map(lists.map(item => [item.urn, item])).values()];
     } else {
-      const tracks = data.tracks.map(normalizeTrack);
+      const tracks = uniqueTracks(data.tracks.map(normalizeTrack));
+      rememberTrackLikes(tracks, section === 'likes' && !playlist);
       account.tracks = uniqueTracks(append ? [...account.tracks, ...tracks] : tracks);
     }
     account.next = data.next;
@@ -744,6 +932,7 @@ async function loadAccountSection(section, playlist = null, append = false) {
         account.playlists = [];
         account.selected = null;
         account.next = null;
+        likes = newLikesState();
         stopAccountPlayback();
       }
     }
@@ -799,7 +988,7 @@ async function disconnectAccount() {
     });
     $('#copy-login').textContent = 'Скопировать ссылку';
     cache.clear();
-    resolvedBookmarks.clear();
+    likes = newLikesState();
     stopAccountPlayback();
   } catch (error) {
     account.error = error.message;
