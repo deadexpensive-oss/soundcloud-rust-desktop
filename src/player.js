@@ -101,6 +101,7 @@ async function collectionTracks(key, signal) {
 
 function beginTask() {
   view.task?.abort();
+  stopObservingPlaylistCovers();
   closeTrackMenu();
   $('#playlist-result').hidden = true;
   $('#like-status').hidden = true;

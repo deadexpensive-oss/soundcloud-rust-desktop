@@ -5,10 +5,12 @@ const playlistSources = ['playlists', 'liked-playlists', 'liked-system-playlists
 let playlistPages = new Map();
 let playlistCovers = new Map();
 let activeCoverRequest = false;
+let observedPlaylistShelf = null;
 const visibleCoverCards = new Set();
 const playlistCoverObserver = new IntersectionObserver(entries => {
   for (const entry of entries) {
     const card = entry.target;
+    if (!observedPlaylistShelf?.contains(card)) continue;
     if (entry.isIntersecting) {
       addPlaylistArtwork(card.querySelector('.shelf-cover'), playlistCovers.get(card.dataset.urn));
       visibleCoverCards.add(card);
@@ -17,11 +19,22 @@ const playlistCoverObserver = new IntersectionObserver(entries => {
   loadPlaylistCover();
 }, { rootMargin: '90px' });
 
+function stopObservingPlaylistCovers() {
+  observedPlaylistShelf = null;
+  visibleCoverCards.clear();
+  playlistCoverObserver.disconnect();
+}
+
+function observePlaylistCovers(shelf) {
+  stopObservingPlaylistCovers();
+  observedPlaylistShelf = shelf;
+  for (const card of shelf.querySelectorAll('[data-needs-cover]')) playlistCoverObserver.observe(card);
+}
+
 function resetPlaylistLibrary() {
   playlistPages = new Map();
   playlistCovers = new Map();
-  visibleCoverCards.clear();
-  playlistCoverObserver.disconnect();
+  stopObservingPlaylistCovers();
   $('#playlist-scope').value = 'all';
   $('#playlist-filter').value = '';
 }
@@ -71,28 +84,24 @@ async function readPlaylistGrid(signal, append) {
 function renderAccountPlaylistGrid() {
   const panel = $('#playlist-library');
   panel.hidden = !playlistGridOpen();
-  playlistCoverObserver.disconnect();
-  visibleCoverCards.clear();
-  if (panel.hidden) return;
+  if (panel.hidden) {
+    if (observedPlaylistShelf === $('#account-playlists')) stopObservingPlaylistCovers();
+    return;
+  }
   const query = $('#playlist-filter').value.trim().toLocaleLowerCase();
   const matching = account.playlists.filter(list =>
     !query || (list.title + ' ' + (list.artist || '')).toLocaleLowerCase().includes(query));
   const shelf = $('#account-playlists');
-  shelf.replaceChildren(...matching.map(list => playlistTile(list, 'shelf-card account-playlist-card',
-    coverUrl(list.artwork) || playlistCovers.get(list.urn))));
-  for (const [index, row] of [...shelf.children].entries()) {
-    const list = matching[index];
-    if (!coverUrl(list.artwork) && !playlistCovers.has(list.urn) && list.count !== 0) {
-      playlistCoverObserver.observe(row.firstElementChild);
-    }
-  }
+  shelf.replaceChildren(...matching.map(list => playlistTile(list, { square: true })));
+  observePlaylistCovers(shelf);
   const status = $('#playlist-filter-status');
   status.hidden = !query || Boolean(matching.length) || !account.playlists.length;
   status.textContent = account.next ? 'В загруженных плейлистах совпадений пока нет.' : 'Совпадений нет.';
 }
 
 async function loadPlaylistCover() {
-  if (activeCoverRequest || !playlistGridOpen() || account.busy) return;
+  if (activeCoverRequest || !observedPlaylistShelf || !account.connected) return;
+  if (view.name === 'discover' ? view.loading || overview?.loading : !playlistGridOpen() || account.busy) return;
   const signal = view.task?.signal;
   if (!signal || signal.aborted) return;
   const card = [...visibleCoverCards].find(item => item.isConnected && !playlistCovers.has(item.dataset.urn));
@@ -103,7 +112,7 @@ async function loadPlaylistCover() {
   try {
     const data = await libraryPage('playlist-cover', signal, urn);
     covers.set(urn, data.artwork);
-    if (covers === playlistCovers && playlistGridOpen()) {
+    if (covers === playlistCovers) {
       for (const visible of visibleCoverCards) {
         if (visible.dataset.urn === urn) addPlaylistArtwork(visible.querySelector('.shelf-cover'), data.artwork);
       }

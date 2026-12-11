@@ -29,6 +29,7 @@ async function showOverview() {
     if (!signal.aborted) {
       view.loading = false;
       render(true);
+      loadPlaylistCover();
     }
   }
   await playlists;
@@ -73,11 +74,11 @@ function addPlaylistArtwork(cover, artwork) {
   cover.append(image);
 }
 
-function playlistTile(list, className = 'shelf-card', artwork = list.artwork) {
+function playlistTile(list, { square = false } = {}) {
   const row = document.createElement('li');
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = className;
+  button.className = square ? 'shelf-card account-playlist-card' : 'shelf-card';
   button.dataset.urn = list.urn;
   button.dataset.saved = String(list.section !== 'playlists');
   button.title = list.title;
@@ -85,6 +86,8 @@ function playlistTile(list, className = 'shelf-card', artwork = list.artwork) {
   cover.className = 'shelf-cover icon';
   cover.textContent = '\uE8F1';
   cover.setAttribute('aria-hidden', 'true');
+  const artwork = coverUrl(list.artwork) || playlistCovers.get(list.urn);
+  if (!artwork && list.count !== 0 && !playlistCovers.has(list.urn)) button.dataset.needsCover = '';
   addPlaylistArtwork(cover, artwork);
   const title = document.createElement('strong');
   title.textContent = list.title;
@@ -102,7 +105,7 @@ function renderPlaylistShelf() {
   const status = $('#shelf-status');
   const home = overview;
   const left = shelf.scrollLeft;
-  const rows = home.playlists.map(playlistTile);
+  const rows = home.playlists.map(list => playlistTile(list));
   if (account.connected && (!home.loading || home.playlists.length) && home.pages.some(page => page.next !== null)) {
     const row = document.createElement('li');
     const more = document.createElement('button');
@@ -124,6 +127,7 @@ function renderPlaylistShelf() {
   status.hidden = !status.textContent;
   $('#shelf-signin').hidden = !account.checked || account.connected;
   updateShelfControls();
+  observePlaylistCovers(shelf);
 }
 
 function connectHorizontalScroll(shelf, previous, next) {
