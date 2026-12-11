@@ -55,6 +55,12 @@ cargo build --release --locked
 
 При сборке GNU разместите x64 WebView2Loader.dll из каталога сборки webview2-com-sys рядом с exe. Он включён в архив готовой Windows-версии.
 
+### Установщик Windows
+
+Установщик позволяет выбрать папку, скачивает ZIP из релиза соответствующей версии и сверяет SHA-256 перед распаковкой. Готовые файлы доступны на [странице релиза 0.12.2](https://github.com/deadexpensive-oss/soundcloud-rust-desktop/releases/tag/v0.12.2).
+
+Для сборки установщика запустите `ISCC.exe installer\soundwave.iss` в корне репозитория с Inno Setup 6.7.3. Файл появится в `target\installer`.
+
 - [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)
 - [Документация OAuth SoundCloud](https://developers.soundcloud.com/docs/api/guide#authentication)
 
