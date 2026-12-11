@@ -1,10 +1,11 @@
 use crate::{catalog::Catalog, discord::Presence};
 use std::{error::Error, ffi::c_void, io, path::PathBuf};
 use tao::{
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalSize},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
-    window::WindowBuilder,
+    platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+    window::{Icon, WindowBuilder},
 };
 use wry::http::{Method, Response};
 use wry::{NewWindowResponse, WebContext, WebViewBuilder};
@@ -48,6 +49,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
     let window = WindowBuilder::new()
         .with_title("soundwave")
+        .with_window_icon(Icon::from_resource(1, Some(PhysicalSize::new(32, 32))).ok())
+        .with_taskbar_icon(Icon::from_resource(1, Some(PhysicalSize::new(64, 64))).ok())
         .with_inner_size(LogicalSize::new(1150.0, 780.0))
         .with_min_inner_size(LogicalSize::new(480.0, 360.0))
         .build(&event_loop)?;
@@ -101,6 +104,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     "text/javascript; charset=utf-8",
                     include_bytes!("overview.js").as_slice(),
                 ),
+                "/playlist-library.js" => (
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("playlist-library.js").as_slice(),
+                ),
                 "/hls.light.min.js" => (
                     "text/javascript; charset=utf-8",
                     include_bytes!("assets/hls.light.min.js").as_slice(),
@@ -116,6 +123,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 "/soundwave-cat.png" => (
                     "image/png",
                     include_bytes!("assets/soundwave-cat.png").as_slice(),
+                ),
+                "/player-vinyl.png" => (
+                    "image/png",
+                    include_bytes!("assets/player-vinyl.png").as_slice(),
                 ),
                 "/manrope-latin.woff2" => (
                     "font/woff2",

@@ -60,27 +60,32 @@ async function loadOverviewPlaylists(home) {
   renderPlaylistShelf();
 }
 
-function playlistTile(list) {
+function addPlaylistArtwork(cover, artwork) {
+  const url = coverUrl(artwork);
+  if (!url || cover.querySelector('img')) return;
+  const image = new Image();
+  image.alt = '';
+  image.loading = 'lazy';
+  image.decoding = 'async';
+  image.draggable = false;
+  image.onerror = () => image.remove();
+  image.src = url;
+  cover.append(image);
+}
+
+function playlistTile(list, className = 'shelf-card', artwork = list.artwork) {
   const row = document.createElement('li');
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'shelf-card';
+  button.className = className;
+  button.dataset.urn = list.urn;
+  button.dataset.saved = String(list.section !== 'playlists');
   button.title = list.title;
   const cover = document.createElement('span');
   cover.className = 'shelf-cover icon';
   cover.textContent = '\uE8F1';
   cover.setAttribute('aria-hidden', 'true');
-  const url = coverUrl(list.artwork);
-  if (url) {
-    const image = new Image();
-    image.alt = '';
-    image.loading = 'lazy';
-    image.decoding = 'async';
-    image.draggable = false;
-    image.src = url;
-    image.onerror = () => image.remove();
-    cover.append(image);
-  }
+  addPlaylistArtwork(cover, artwork);
   const title = document.createElement('strong');
   title.textContent = list.title;
   const detail = document.createElement('span');

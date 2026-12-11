@@ -52,6 +52,8 @@ enum Resource {
     Related,
     LikeStates,
     Tracks,
+    SystemPlaylistTracks,
+    PlaylistCover,
     Playlists,
     Profile,
 }
@@ -411,15 +413,22 @@ impl Api {
                 .collect();
             return Ok(json!({ "states": states }));
         }
+        let items = if matches!(
+            kind,
+            Resource::Trending | Resource::SystemPlaylistTracks | Resource::PlaylistCover
+        ) {
+            result.get("tracks").unwrap_or(&result)
+        } else {
+            &result
+        };
+        if matches!(kind, Resource::PlaylistCover) {
+            let artwork = artwork_url(&result).or_else(|| collection(items).find_map(artwork_url));
+            return Ok(json!({ "artwork": artwork }));
+        }
         let next = result
             .get("next_href")
             .and_then(Value::as_str)
             .and_then(|href| next_page(url, href));
-        let items = if matches!(kind, Resource::Trending) {
-            result.get("tracks").unwrap_or(&Value::Null)
-        } else {
-            &result
-        };
         let items: Vec<_> = collection(items)
             .filter_map(|item| match kind {
                 Resource::Playlists => playlist(item),
@@ -633,10 +642,21 @@ fn playlist(value: &Value) -> Option<Value> {
         "urn": urn,
         "title": item.get("title")?.as_str()?,
         "count": item.get("track_count"),
-        "artwork": item.get("artwork_url").and_then(Value::as_str)
-            .or_else(|| item.pointer("/tracks/0/artwork_url").and_then(Value::as_str)),
+        "artwork": artwork_url(item)
+            .or_else(|| collection(item.get("tracks").unwrap_or(&Value::Null)).find_map(artwork_url)),
         "artist": item.pointer("/user/username").and_then(Value::as_str),
+        "date": item.get("liked_at").and_then(Value::as_str)
+            .or_else(|| item.get("created_at").and_then(Value::as_str)),
     }))
+}
+
+fn artwork_url(value: &Value) -> Option<&str> {
+    value
+        .get("track")
+        .unwrap_or(value)
+        .get("artwork_url")?
+        .as_str()
+        .filter(|url| !url.is_empty())
 }
 
 #[derive(Deserialize)]
@@ -681,9 +701,16 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
             return Some(Route::Stream(StreamRequest::new(
                 param("url")?,
                 param("urn"),
+                param("fallback") == Some("1"),
             )?))
         }
-        "/api/resolve" => return Some(Route::Resolve(StreamRequest::new(param("url")?, None)?)),
+        "/api/resolve" => {
+            return Some(Route::Resolve(StreamRequest::new(
+                param("url")?,
+                None,
+                false,
+            )?))
+        }
         "/api/catalog" => ("/tracks".to_owned(), Resource::Search),
         "/api/trending" => {
             let genre = param("genre")?;
@@ -745,11 +772,30 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
             "following" => ("/me/followings/tracks".to_owned(), Resource::Tracks),
             "playlists" => ("/me/playlists".to_owned(), Resource::Playlists),
             "liked-playlists" => ("/me/likes/playlists".to_owned(), Resource::Playlists),
-            "playlist" => {
-                let id = urn_id(param("urn")?, "soundcloud:playlists:")?;
+            "liked-system-playlists" => {
+                ("/me/likes/system-playlists".to_owned(), Resource::Playlists)
+            }
+            section @ ("playlist" | "playlist-cover") => {
+                let urn = param("urn")?;
+                let (path, kind) = if let Some(id) = urn_id(urn, "soundcloud:playlists:") {
+                    (
+                        format!("/playlists/soundcloud:playlists:{id}/tracks"),
+                        Resource::Tracks,
+                    )
+                } else {
+                    let urn = valid_system_playlist_urn(urn)?;
+                    (
+                        format!("/system-playlists/{urn}"),
+                        Resource::SystemPlaylistTracks,
+                    )
+                };
                 (
-                    format!("/playlists/soundcloud:playlists:{id}/tracks"),
-                    Resource::Tracks,
+                    path,
+                    if section == "playlist-cover" {
+                        Resource::PlaylistCover
+                    } else {
+                        kind
+                    },
                 )
             }
             _ => return None,
@@ -757,13 +803,16 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         _ => return None,
     };
     let mut url = Url::parse(&format!("{API}{path}")).ok()?;
-    if !matches!(kind, Resource::Profile | Resource::LikeStates)
-        && !path.ends_with("/recently-played/tracks")
+    if !matches!(
+        kind,
+        Resource::Profile | Resource::LikeStates | Resource::SystemPlaylistTracks
+    ) && !path.ends_with("/recently-played/tracks")
+        && !path.starts_with("/system-playlists/")
     {
-        let limit = if matches!(kind, Resource::Related) {
-            "8"
-        } else {
-            "30"
+        let limit = match kind {
+            Resource::Related => "8",
+            Resource::PlaylistCover => "5",
+            _ => "30",
         };
         url.query_pairs_mut()
             .append_pair("limit", limit)
@@ -790,6 +839,19 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
 
 fn urn_id(urn: &str, prefix: &str) -> Option<u64> {
     urn.strip_prefix(prefix)?.parse().ok().filter(|&id| id > 0)
+}
+
+fn valid_system_playlist_urn(urn: &str) -> Option<&str> {
+    let id = urn.strip_prefix("soundcloud:system-playlists:")?;
+    let valid = id.len() <= 160
+        && id.contains(':')
+        && id.split(':').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        });
+    valid.then_some(urn)
 }
 
 fn valid_page(key: &str, value: &str) -> bool {

@@ -5,6 +5,7 @@ const systemMedia = navigator.mediaSession;
 const playback = {
   queue: [], index: -1, controller: null, hls: null, ready: false, fromAccount: false,
   shuffle: false, repeat: 'off', shuffledQueue: null, shuffledOrder: [],
+  attempt: null, wantsPlay: false,
 };
 const repeatModes = ['off', 'all', 'one'];
 const repeatLabels = {
@@ -14,6 +15,11 @@ const repeatLabels = {
 };
 const playbackModesKey = 'soundcloud-playback-modes';
 let hlsLibrary;
+let displayedTrack;
+let recordReveal;
+let coverSlide;
+const streamStallTime = 12000;
+const skippedTrackLimit = 4;
 
 function shuffleItems(items) {
   const shuffled = [...items];
@@ -90,6 +96,9 @@ function playbackStatus(message) {
 }
 
 function releaseAudio() {
+  clearTimeout(playback.attempt?.watchdog);
+  playback.attempt = null;
+  playback.wantsPlay = false;
   clearDiscordActivity();
   playback.controller?.abort();
   playback.hls?.destroy();
@@ -113,9 +122,11 @@ function stopPlayback() {
     systemMedia.playbackState = 'none';
   }
   $('#now-playing').hidden = true;
+  displayedTrack = null;
   document.body.classList.remove('has-player');
   stopWave();
   updateQueueButtons();
+  updatePlaybackHighlight();
 }
 
 function showSliderLevel(input, value, maximum) {
@@ -127,12 +138,13 @@ function playbackPosition() {
   const duration = Number.isFinite(audio.duration) && audio.duration > 0
     ? audio.duration
     : (playback.queue[playback.index]?.duration || 0) / 1000;
+  const position = audio.readyState > 0 ? audio.currentTime : playback.attempt?.resume || 0;
   const seek = $('#seek');
   seek.max = String(duration);
-  seek.value = String(Math.min(audio.currentTime, duration));
+  seek.value = String(Math.min(position, duration));
   seek.disabled = !playback.ready || !Number.isFinite(audio.duration) || audio.duration <= 0;
-  showSliderLevel(seek, audio.currentTime, duration);
-  $('#elapsed').textContent = durationText(audio.currentTime * 1000) || '0:00';
+  showSliderLevel(seek, position, duration);
+  $('#elapsed').textContent = durationText(position * 1000) || '0:00';
   $('#total-time').textContent = durationText(duration * 1000) || '0:00';
   seek.setAttribute('aria-valuetext', $('#elapsed').textContent + ' из ' + $('#total-time').textContent);
 }
@@ -144,6 +156,12 @@ function updatePlayButton() {
   if (systemMedia) {
     systemMedia.playbackState = playback.index < 0 ? 'none' : audio.paused ? 'paused' : 'playing';
   }
+  updatePlaybackHighlight();
+  updateRecordMotion();
+}
+
+function updateRecordMotion() {
+  $('#now-playing').dataset.playing = String(playback.ready && !audio.paused && !audio.ended && !document.hidden);
 }
 
 function updateQueueButtons() {
@@ -169,6 +187,11 @@ function showPlayingTrack(track) {
   artwork.hidden = !track.artwork;
   if (track.artwork) artwork.src = track.artwork;
   else artwork.removeAttribute('src');
+  const like = $('#playing-like');
+  like.dataset.urn = track.urn || '';
+  like.dataset.private = String(track.private);
+  updateLikeButton(like);
+  loadVisibleLikes(visibleTracks());
   const source = new URL(track.private ? track.artistUrl || 'https://soundcloud.com/' : track.url);
   source.search = '';
   source.hash = '';
@@ -176,6 +199,19 @@ function showPlayingTrack(track) {
   updateQueueButtons();
   $('#now-playing').hidden = false;
   document.body.classList.add('has-player');
+  if (displayedTrack !== track) {
+    displayedTrack = track;
+    recordReveal?.cancel();
+    coverSlide?.cancel();
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      recordReveal = $('#playing-record').animate([
+        { transform: 'translateX(-22px)' }, { transform: 'translateX(0)' },
+      ], { duration: 390, easing: 'ease-out' });
+      coverSlide = $('#playing-cover').animate([
+        { transform: 'translateX(4px)' }, { transform: 'translateX(0)' },
+      ], { duration: 390, easing: 'ease-out' });
+    }
+  }
   updatePlayButton();
   playbackPosition();
   if (view.name === 'wave') render(true);
@@ -205,14 +241,14 @@ function enqueueTrack(track) {
   }
 }
 
-async function advancePlayback(direction = 1, allowWrap = true) {
+async function advancePlayback(direction = 1, allowWrap = true, options) {
   const session = wave;
   const { queue, controller } = playback;
   const current = playback.index;
   const track = queue[current];
   let order = playbackOrder();
   if (direction === 1 && !order[order.indexOf(track) + 1]
-    && (playback.repeat !== 'all' || !order.length) && canRefillWave(session)) {
+    && (!allowWrap || playback.repeat !== 'all' || !order.length) && canRefillWave(session)) {
     await extendWave(session);
     if (wave !== session || playback.queue !== queue || playback.controller !== controller
       || playback.index !== current) return;
@@ -223,7 +259,7 @@ async function advancePlayback(direction = 1, allowWrap = true) {
     ? order[direction > 0 ? 0 : order.length - 1] : null);
   if (!next) return;
   if (next === track) await restartCurrentTrack();
-  else await playAt(queue.indexOf(next));
+  else await playAt(queue.indexOf(next), options);
 }
 
 async function restartCurrentTrack() {
@@ -236,24 +272,60 @@ async function restartCurrentTrack() {
 }
 
 async function tryPlay(signal) {
+  playback.wantsPlay = true;
+  watchStream();
   try {
     await audio.play();
   } catch (error) {
     if (signal.aborted || error.name === 'AbortError') return;
-    if (error.name === 'NotAllowedError') playbackStatus('Нажмите «Воспроизвести», чтобы включить звук.');
-    else playbackStatus('Не удалось начать воспроизведение. Нажмите «Воспроизвести» ещё раз.');
+    if (error.name === 'NotAllowedError') {
+      pausePlayback();
+      playbackStatus('Нажмите «Воспроизвести», чтобы включить звук.');
+    } else await recoverPlayback(signal, 'Не удалось начать воспроизведение.');
   }
 }
 
-function playbackFailed(signal, message, canRetry = true) {
-  if (signal.aborted) return;
-  releaseAudio();
-  $('#toggle-play').disabled = !canRetry;
-  playbackStatus(canRetry ? message + ' Для повтора нажмите «Воспроизвести».' : message);
-  playbackPosition();
+function clearStreamWatch() {
+  if (!playback.attempt) return;
+  clearTimeout(playback.attempt.watchdog);
+  playback.attempt.watchdog = null;
 }
 
-async function playAt(index) {
+function pausePlayback() {
+  playback.wantsPlay = false;
+  clearStreamWatch();
+  audio.pause();
+}
+
+function watchStream() {
+  const attempt = playback.attempt;
+  if (!attempt || attempt.watchdog || !playback.wantsPlay || audio.ended) return;
+  attempt.watchdog = setTimeout(() => {
+    recoverPlayback(attempt.signal, 'Поток SoundCloud перестал отвечать.');
+  }, streamStallTime);
+}
+
+async function recoverPlayback(signal, message, { retry = true, skip = true } = {}) {
+  const attempt = playback.attempt;
+  if (signal.aborted || attempt?.signal !== signal || attempt.recovering) return;
+  attempt.recovering = true;
+  const autoplay = playback.wantsPlay;
+  if (retry && !attempt.retried) {
+    const resume = audio.currentTime || attempt.position;
+    await playAt(playback.index, { resume, retried: true, failures: attempt.failures, autoplay });
+    return;
+  }
+  releaseAudio();
+  $('#toggle-play').disabled = false;
+  playbackStatus(message);
+  playbackPosition();
+  updatePlayButton();
+  if (skip && autoplay && attempt.failures < skippedTrackLimit) {
+    await advancePlayback(1, false, { failures: attempt.failures + 1 });
+  }
+}
+
+async function playAt(index, { resume = 0, retried = false, failures = 0, autoplay = true } = {}) {
   const track = playback.queue[index];
   if (!track || !isFullTrack(track)) return;
   releaseAudio();
@@ -261,18 +333,21 @@ async function playAt(index) {
   const controller = new AbortController();
   playback.controller = controller;
   const { signal } = controller;
+  playback.wantsPlay = autoplay;
+  playback.attempt = { signal, resume, position: resume, retried, failures, played: 0, watchdog: null, recovering: false };
   $('#toggle-play').disabled = true;
-  playbackStatus('Загружаем поток SoundCloud…');
+  playbackStatus(retried ? 'Восстанавливаем поток SoundCloud…' : 'Загружаем поток SoundCloud…');
   showPlayingTrack(track);
   try {
     const query = new URLSearchParams({ url: track.url });
     if (track.urn) query.set('urn', track.urn);
+    if (retried) query.set('fallback', '1');
     const stream = await api('/api/stream?' + query, { signal });
     signal.throwIfAborted();
     if (Array.isArray(stream.tracks)) {
       const tracks = uniqueTracks(stream.tracks.map(normalizeTrack)).filter(isFullTrack);
       if (!tracks.length) {
-        playbackFailed(signal, 'В плейлисте нет доступных полных треков.', false);
+        await recoverPlayback(signal, 'В плейлисте нет доступных полных треков.', { retry: false });
         return;
       }
       if (playback.shuffle) {
@@ -280,18 +355,21 @@ async function playAt(index) {
         order.splice(order.indexOf(track), 1, tracks[0], ...shuffleItems(tracks.slice(1)));
       }
       playback.queue.splice(index, 1, ...tracks);
-      await playAt(index);
+      await playAt(index, { failures, autoplay });
       return;
     }
 
     if (!audio.canPlayType('application/vnd.apple.mpegurl')) {
       const Hls = await hlsDecoder();
       signal.throwIfAborted();
-      if (!Hls?.isSupported()) throw new Error('В этой версии WebView2 недоступно воспроизведение AAC.');
+      if (!Hls?.isSupported()) {
+        await recoverPlayback(signal, 'В этой версии WebView2 недоступно воспроизведение AAC.', { retry: false, skip: false });
+        return;
+      }
       const hls = new Hls({ enableWorker: false, maxBufferLength: 18, maxMaxBufferLength: 36, backBufferLength: 18 });
       playback.hls = hls;
       hls.on(Hls.Events.ERROR, (_, event) => {
-        if (event.fatal) playbackFailed(signal, 'Поток SoundCloud прервался.');
+        if (event.fatal) recoverPlayback(signal, 'SoundCloud не смог воспроизвести этот трек.');
       });
       hls.loadSource(stream.url);
       hls.attachMedia(audio);
@@ -303,11 +381,13 @@ async function playAt(index) {
     $('#toggle-play').disabled = false;
     updatePlayButton();
     playbackStatus('');
-    await tryPlay(signal);
+    if (playback.wantsPlay) await tryPlay(signal);
   } catch (error) {
     if (signal.aborted) return;
-    playbackFailed(signal, error.message || 'Не удалось получить аудиопоток.', error.status !== 422);
-    if (wave && error.status === 422) await advancePlayback(1, false);
+    const skip = ![401, 403, 429].includes(error.status);
+    await recoverPlayback(signal, error.message || 'SoundCloud не отдаёт этот трек.', {
+      retry: skip && error.status !== 422, skip,
+    });
   }
 }
 
@@ -354,14 +434,15 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#toggle-play').onclick = () => {
     if (!playback.ready) playAt(playback.index);
     else if (audio.paused) tryPlay(playback.controller.signal);
-    else audio.pause();
+    else pausePlayback();
   };
   if (systemMedia) {
     systemMedia.setActionHandler('play', () => {
       if (audio.paused && playback.index >= 0) $('#toggle-play').click();
     });
-    systemMedia.setActionHandler('pause', () => audio.pause());
+    systemMedia.setActionHandler('pause', pausePlayback);
   }
+  document.addEventListener('visibilitychange', updateRecordMotion);
   $('#playing-artwork').onerror = event => { event.target.hidden = true; };
   audio.addEventListener('play', () => {
     updatePlayButton();
@@ -372,7 +453,18 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
   audio.addEventListener('playing', () => {
+    clearStreamWatch();
     if (!discordSeekTimer) refreshDiscordActivity();
+  });
+  audio.addEventListener('waiting', watchStream);
+  audio.addEventListener('stalled', watchStream);
+  audio.addEventListener('loadedmetadata', () => {
+    const attempt = playback.attempt;
+    if (attempt?.resume && Number.isFinite(audio.duration)) {
+      audio.currentTime = Math.min(attempt.resume, Math.max(0, audio.duration - 0.1));
+      attempt.resume = 0;
+      playbackPosition();
+    }
   });
   audio.addEventListener('seeked', () => {
     clearTimeout(discordSeekTimer);
@@ -387,12 +479,28 @@ document.addEventListener('DOMContentLoaded', () => {
     discordSeekTimer = undefined;
     refreshDiscordActivity();
   });
-  audio.addEventListener('timeupdate', playbackPosition);
+  audio.addEventListener('timeupdate', () => {
+    const attempt = playback.attempt;
+    if (attempt && !audio.error && audio.readyState > 0) {
+      const progress = audio.currentTime - attempt.position;
+      if (progress !== 0 && !audio.seeking) clearStreamWatch();
+      if ((attempt.retried || attempt.failures) && progress > 0 && progress < 1 && !audio.paused && !audio.seeking) {
+        attempt.played += progress;
+        if (attempt.played >= 10) {
+          attempt.retried = false;
+          attempt.failures = 0;
+        }
+      }
+      attempt.position = audio.currentTime;
+    }
+    playbackPosition();
+  });
   audio.addEventListener('durationchange', playbackPosition);
   audio.addEventListener('error', () => {
-    if (playback.ready && audio.error) playbackFailed(playback.controller.signal, 'Не удалось воспроизвести поток SoundCloud.');
+    if (playback.attempt && audio.error) recoverPlayback(playback.attempt.signal, 'SoundCloud не смог воспроизвести этот трек.');
   });
   audio.addEventListener('ended', () => {
+    clearStreamWatch();
     updatePlayButton();
     if (playback.repeat === 'one') {
       restartCurrentTrack();

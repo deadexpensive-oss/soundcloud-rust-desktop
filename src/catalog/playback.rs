@@ -5,14 +5,16 @@ use super::{collection, track, Api, API};
 
 const MISSING_STREAM: ureq::Error = ureq::Error::StatusCode(404);
 const FULL_STREAM_FIELDS: &[&str] = &["hls_aac_160_url", "hls_aac_96_url", "hls_mp3_128_url"];
+const FALLBACK_STREAM_FIELDS: &[&str] = &["hls_mp3_128_url", "hls_aac_96_url", "hls_aac_160_url"];
 
 pub(super) struct StreamRequest {
     permalink: Url,
     track_id: Option<u64>,
+    fallback: bool,
 }
 
 impl StreamRequest {
-    pub(super) fn new(permalink: &str, urn: Option<&str>) -> Option<Self> {
+    pub(super) fn new(permalink: &str, urn: Option<&str>, fallback: bool) -> Option<Self> {
         if permalink.len() > 2048 {
             return None;
         }
@@ -31,6 +33,7 @@ impl StreamRequest {
         Some(Self {
             permalink,
             track_id,
+            fallback,
         })
     }
 
@@ -87,7 +90,7 @@ impl Api {
         add_secret(&mut url, secret.as_deref());
         let streams = self.get_json(&url, header)?;
         let mut last_error = MISSING_STREAM;
-        for address in playback_candidates(&streams) {
+        for address in playback_candidates(&streams, source.fallback) {
             match self.signed_media(address, header) {
                 Ok(media) => return Ok(json!({ "url": media })),
                 Err(error @ ureq::Error::StatusCode(401 | 429)) => return Err(error),
@@ -156,8 +159,13 @@ impl Api {
     }
 }
 
-fn playback_candidates(streams: &Value) -> impl Iterator<Item = Url> + '_ {
-    FULL_STREAM_FIELDS
+fn playback_candidates(streams: &Value, fallback: bool) -> impl Iterator<Item = Url> + '_ {
+    let fields = if fallback {
+        FALLBACK_STREAM_FIELDS
+    } else {
+        FULL_STREAM_FIELDS
+    };
+    fields
         .iter()
         .filter_map(move |key| Url::parse(streams.get(key)?.as_str()?).ok())
 }
@@ -223,17 +231,25 @@ mod tests {
             "hls_mp3_128_url": "https://api.soundcloud.com/tracks/test/streams/mp3",
             "preview_mp3_128_url": "https://api.soundcloud.com/tracks/test/streams/preview"
         });
-        let paths: Vec<_> = playback_candidates(&response)
+        let paths: Vec<_> = playback_candidates(&response, false)
             .map(|url| url.path().to_owned())
             .collect();
         assert_eq!(
             paths,
             ["/tracks/test/streams/aac", "/tracks/test/streams/mp3"]
         );
+        let fallback: Vec<_> = playback_candidates(&response, true)
+            .map(|url| url.path().to_owned())
+            .collect();
+        assert_eq!(
+            fallback,
+            ["/tracks/test/streams/mp3", "/tracks/test/streams/aac"]
+        );
 
         let response = json!({
             "preview_mp3_128_url": "https://api.soundcloud.com/tracks/test/streams/preview"
         });
-        assert!(playback_candidates(&response).next().is_none());
+        assert!(playback_candidates(&response, false).next().is_none());
+        assert!(playback_candidates(&response, true).next().is_none());
     }
 }

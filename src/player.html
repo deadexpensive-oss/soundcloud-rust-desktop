@@ -9,6 +9,7 @@
   <script defer src="/playback.js"></script>
   <script defer src="/wave.js"></script>
   <script defer src="/overview.js"></script>
+  <script defer src="/playlist-library.js"></script>
   <script defer src="/player.js"></script>
 </head>
 <body>
@@ -87,14 +88,24 @@
         </div>
         <div id="account-sections" class="genres" aria-label="Библиотека SoundCloud" hidden>
           <button type="button" data-account-section="likes">Лайки</button>
-          <button type="button" data-account-section="playlists">Мои плейлисты</button>
-          <button type="button" data-account-section="liked-playlists">Сохранённые плейлисты</button>
+          <button type="button" data-account-section="playlist-library">Плейлисты</button>
           <button type="button" data-account-section="history">История</button>
           <button type="button" data-account-section="following">Подписки</button>
           <button type="button" data-account-section="uploads">Загрузки</button>
         </div>
         <button id="account-back" type="button" class="secondary" hidden>К плейлистам</button>
-        <ul id="account-playlists" aria-label="Плейлисты SoundCloud" hidden></ul>
+        <section id="playlist-library" aria-label="Плейлисты SoundCloud" hidden>
+          <div class="playlist-tools">
+            <input id="playlist-filter" type="search" aria-label="Фильтр по названию или автору" placeholder="Название или автор" maxlength="160" autocomplete="off">
+            <select id="playlist-scope" aria-label="Тип плейлиста">
+              <option value="all">Все</option>
+              <option value="own">Мои</option>
+              <option value="saved">Сохранённые</option>
+            </select>
+          </div>
+          <p id="playlist-filter-status" role="status" hidden></p>
+          <ul id="account-playlists" aria-label="Плейлисты SoundCloud"></ul>
+        </section>
       </div>
       <p id="status" role="status" hidden></p>
       <p id="playlist-result" role="status" hidden></p>
@@ -108,7 +119,12 @@
     <audio id="audio-output" preload="none"></audio>
     <div class="player-bar" role="group" aria-label="Воспроизведение">
       <div class="player-track">
-        <div class="player-cover" aria-hidden="true"><span class="icon">&#xE8D6;</span><img id="playing-artwork" alt="" hidden></div>
+        <div class="player-art">
+          <div id="playing-record" aria-hidden="true"><img src="/player-vinyl.png" alt=""></div>
+          <button id="playing-cover" class="player-cover" type="button" aria-label="Действия с текущим треком" title="Действия с текущим треком" aria-haspopup="menu">
+            <span class="icon" aria-hidden="true">&#xE8D6;</span><img id="playing-artwork" alt="" hidden>
+          </button>
+        </div>
         <div class="playing-meta">
           <strong id="playing-title"></strong>
           <div class="playing-credit">
@@ -118,6 +134,7 @@
             </a>
           </div>
         </div>
+        <button id="playing-like" class="track-action track-like" type="button" aria-label="Поставить лайк в SoundCloud" aria-pressed="false" disabled>♡</button>
       </div>
       <div class="player-center">
         <div class="transport">

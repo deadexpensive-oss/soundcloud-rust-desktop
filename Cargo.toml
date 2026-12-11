@@ -1,9 +1,12 @@
 [package]
 name = "soundwave"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 license = "MIT"
 publish = false
+
+[build-dependencies]
+embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22"
