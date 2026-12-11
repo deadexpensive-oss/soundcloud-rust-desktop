@@ -611,6 +611,9 @@ fn playlist(value: &Value) -> Option<Value> {
         "urn": urn,
         "title": item.get("title")?.as_str()?,
         "count": item.get("track_count"),
+        "artwork": item.get("artwork_url").and_then(Value::as_str)
+            .or_else(|| item.pointer("/tracks/0/artwork_url").and_then(Value::as_str)),
+        "artist": item.pointer("/user/username").and_then(Value::as_str),
     }))
 }
 

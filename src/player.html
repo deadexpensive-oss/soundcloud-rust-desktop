@@ -8,6 +8,7 @@
   <script defer src="/discord.js"></script>
   <script defer src="/playback.js"></script>
   <script defer src="/wave.js"></script>
+  <script defer src="/overview.js"></script>
   <script defer src="/player.js"></script>
 </head>
 <body>
@@ -19,6 +20,7 @@
           <button type="button" class="nav" data-view="discover" aria-label="Обзор" title="Обзор"><span class="icon" aria-hidden="true">&#xE80F;</span><span class="nav-label">Обзор</span></button>
           <button type="button" class="nav" data-view="wave" aria-label="Моя волна" title="Моя волна"><span class="icon" aria-hidden="true">&#xE7F6;</span><span class="nav-label">Моя волна</span></button>
           <button type="button" class="nav" data-view="account" aria-label="Мой SoundCloud" title="Мой SoundCloud"><span class="icon" aria-hidden="true">&#xE8F1;</span><span class="nav-label">Мой SoundCloud</span></button>
+          <button type="button" class="nav" data-view="collections" aria-label="Подборки" title="Подборки"><span class="icon" aria-hidden="true">&#xE8A9;</span><span class="nav-label">Подборки</span></button>
         </nav>
         <button type="button" class="nav" id="discord-settings" aria-label="Discord RPC" title="Discord RPC"><span class="icon" aria-hidden="true">&#xE8F2;</span><span class="nav-label">Discord RPC</span></button>
       </div>
@@ -33,14 +35,28 @@
         <button type="submit" class="secondary search-submit">Найти</button>
       </form>
       <section id="wave-feature" class="feature" aria-labelledby="feature-title" hidden>
+        <canvas id="wave-halftone" width="510" height="255" aria-hidden="true"></canvas>
         <div class="feature-copy">
           <h2 id="feature-title">Моя волна</h2>
           <p>Похожие треки по вашим лайкам и плейлистам</p>
           <button id="start-wave" type="button" class="accent"><span class="icon" aria-hidden="true">&#xE768;</span><span id="wave-button-label">Слушать волну</span></button>
         </div>
       </section>
+      <section id="home-playlists" aria-labelledby="home-playlists-title" hidden>
+        <header class="heading shelf-heading">
+          <h2 id="home-playlists-title">Плейлисты</h2>
+          <div class="shelf-controls" aria-label="Прокрутка плейлистов">
+            <button id="shelf-previous" class="secondary icon" type="button" aria-label="Листать плейлисты влево" aria-controls="playlist-shelf">&#xE76B;</button>
+            <button id="shelf-next" class="secondary icon" type="button" aria-label="Листать плейлисты вправо" aria-controls="playlist-shelf">&#xE76C;</button>
+          </div>
+        </header>
+        <ul id="playlist-shelf" aria-label="Плейлисты SoundCloud"></ul>
+        <p id="shelf-status" role="status" hidden></p>
+        <button id="shelf-signin" class="secondary" type="button" hidden>Войти в SoundCloud</button>
+      </section>
       <header class="heading">
         <div><h1 id="heading">Обзор</h1><p id="subtitle">Подборки SoundCloud</p></div>
+        <button id="history-open" class="secondary" type="button" hidden>Вся история</button>
       </header>
       <div id="genres" aria-label="Подборки" class="genres">
         <button type="button" data-collection="electronic">Электроника</button>

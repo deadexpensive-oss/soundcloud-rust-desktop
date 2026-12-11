@@ -113,7 +113,7 @@ function beginTask() {
 async function showCollection(key, refresh = false) {
   const signal = beginTask();
   if (refresh) cache.delete(key);
-  view.name = 'discover';
+  view.name = 'collections';
   view.genre = key;
   view.loading = true;
   view.message = '';
@@ -163,7 +163,8 @@ async function runSearch(query, append = false) {
 
 function listedTracks() {
   switch (view.name) {
-    case 'discover': return cache.get(view.genre) || [];
+    case 'discover': return overview?.recent || [];
+    case 'collections': return cache.get(view.genre) || [];
     case 'account': return account.tracks;
     case 'wave': {
       if (!wave) return [];
@@ -349,7 +350,7 @@ function trackRow(track, tracks, index) {
       return;
     }
     stopWave();
-    playback.fromAccount = view.name === 'account';
+    playback.fromAccount = view.name === 'account' || view.name === 'discover';
     playback.queue = [...tracks];
     playAt(index);
   };
@@ -373,6 +374,7 @@ function render(keepFocus = false) {
   const focused = keepFocus ? document.activeElement : null;
   const tracks = visibleTracks();
   const discover = view.name === 'discover';
+  const collectionsView = view.name === 'collections';
   const search = view.name === 'search';
   const myAccount = view.name === 'account';
   const myWave = view.name === 'wave';
@@ -381,32 +383,36 @@ function render(keepFocus = false) {
     if (item.dataset.view === view.name) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
   }
-  $('#genres').hidden = !discover;
+  $('#genres').hidden = !collectionsView;
   renderAccount(myAccount);
   for (const button of document.querySelectorAll('[data-collection]')) {
     button.setAttribute('aria-pressed', String(button.dataset.collection === view.genre));
   }
   const waveButton = $('#start-wave');
   $('#wave-feature').hidden = !(discover || myWave);
+  $('#home-playlists').hidden = !discover;
+  $('#history-open').hidden = !(discover && account.connected);
   waveButton.disabled = !account.checked || Boolean(myWave && wave?.busy);
   $('#wave-button-label').textContent = discover ? (wave ? 'Открыть волну' : 'Слушать волну')
     : !account.connected ? 'Войти в SoundCloud' : wave ? 'Обновить волну' : 'Слушать волну';
-  $('#heading').textContent = discover ? 'Подборки SoundCloud' : search ? 'Поиск'
-    : myAccount ? 'Мой SoundCloud' : 'Очередь волны';
+  $('#heading').textContent = discover ? 'Последние треки' : collectionsView ? 'Подборки SoundCloud'
+    : search ? 'Поиск' : myAccount ? 'Мой SoundCloud' : 'Очередь волны';
   const subtitle = $('#subtitle');
-  subtitle.textContent = discover ? collections[view.genre].name : search ? view.search
+  subtitle.textContent = collectionsView ? collections[view.genre].name : search ? view.search
     : myAccount ? account.selected?.title || account.username || 'Библиотека аккаунта' : '';
   subtitle.hidden = !subtitle.textContent;
 
   const empty = listedTracks().length ? 'В этом списке нет доступных полных треков.'
-    : discover ? 'В подборке нет доступных полных треков.' : 'Треки не найдены.';
+    : collectionsView ? 'В подборке нет доступных полных треков.'
+    : discover ? (account.connected ? 'История пока пуста.' : '') : 'Треки не найдены.';
   setStatus(myAccount ? (account.connected ? accountMessage() : '')
     : myWave ? waveMessage()
     : view.message || (view.loading ? (search ? 'Идёт поиск…' : 'Загружаем треки SoundCloud…') : tracks.length ? '' : empty));
   const retry = $('#retry');
-  retry.textContent = myAccount ? 'Повторить загрузку' : 'Обновить подборку';
-  retry.hidden = !(discover && view.message || myAccount && account.connected && account.error && !account.busy);
-  $('#tracks').classList.toggle('grid', search || discover);
+  retry.textContent = myAccount || discover ? 'Повторить загрузку' : 'Обновить подборку';
+  retry.hidden = !((discover || collectionsView) && view.message || myAccount && account.connected && account.error && !account.busy);
+  $('#tracks').classList.toggle('grid', search || collectionsView);
+  $('#tracks').classList.toggle('recent', discover);
   $('#tracks').replaceChildren(...tracks.map((track, index) => trackRow(track, tracks, index)));
   loadVisibleLikes(tracks);
   $('#more').hidden = !(search && view.next || myAccount && account.next);
@@ -769,6 +775,10 @@ for (const item of document.querySelectorAll('[data-view]')) {
       return;
     }
     if (item.dataset.view === 'discover') {
+      showOverview();
+      return;
+    }
+    if (item.dataset.view === 'collections') {
       showCollection(view.genre);
       return;
     }
@@ -779,8 +789,10 @@ for (const item of document.querySelectorAll('[data-collection]')) {
 }
 $('#retry').onclick = () => {
   if (view.name === 'account') loadAccountSection(account.section, account.selected);
+  else if (view.name === 'discover') showOverview();
   else showCollection(view.genre, true);
 };
+$('#history-open').onclick = () => showAccount('history', null);
 $('#search').onsubmit = event => {
   event.preventDefault();
   const query = $('#query').value.trim();
@@ -892,7 +904,8 @@ async function accountState() {
     const wasPending = account.pending;
     account.pending = data.pending;
     account.loginUrl = data.authorization_url || '';
-    if (account.connected !== data.connected) {
+    const changed = account.connected !== data.connected;
+    if (changed) {
       cache.clear();
       likes = newLikesState();
     }
@@ -902,6 +915,7 @@ async function accountState() {
       showAccount();
       return;
     }
+    if (changed && view.name === 'discover') showOverview();
     if (account.pending) setTimeout(accountState, 700);
   } catch (error) {
     account.error = error.message;
@@ -909,10 +923,14 @@ async function accountState() {
   } finally {
     account.checked = true;
     if (view.name === 'account' || view.name === 'wave') render();
+    if (view.name === 'discover' && overview) {
+      render();
+      renderPlaylistShelf();
+    }
   }
 }
 
-function showAccount() {
+function showAccount(section = account.section, playlist = account.selected) {
   view.name = 'account';
   view.loading = false;
   if (!account.connected) {
@@ -920,7 +938,7 @@ function showAccount() {
     render();
     return;
   }
-  loadAccountSection(account.section, account.selected);
+  loadAccountSection(section, playlist);
   if (account.username || account.profilePending) return;
   account.profilePending = true;
   api('/api/profile').then(profile => {
@@ -1040,5 +1058,5 @@ $('#account-back').onclick = () => loadAccountSection(account.section);
 
 render();
 accountState().then(() => {
-  if (view.name === 'discover' && !view.task) showCollection(view.genre);
+  if (view.name === 'discover' && !view.task) showOverview();
 });
