@@ -68,7 +68,7 @@ struct Api {
     catalog_agent: ureq::Agent,
     auth_agent: ureq::Agent,
     id: String,
-    secret: String,
+    secret: zeroize::Zeroizing<String>,
     path: PathBuf,
     account: Option<Session>,
     guest: Option<Session>,
@@ -483,17 +483,25 @@ impl Api {
             .read_json()
     }
 
-    fn authorization(&mut self, account: bool, force_refresh: bool) -> Result<String, ureq::Error> {
+    fn authorization(
+        &mut self,
+        account: bool,
+        force_refresh: bool,
+    ) -> Result<zeroize::Zeroizing<String>, ureq::Error> {
         let stored = if account { &self.account } else { &self.guest };
         if let Some(session) = stored {
             if !force_refresh && !session.expired() {
-                return Ok(format!("OAuth {}", session.token.access_token));
+                return Ok(zeroize::Zeroizing::new(format!(
+                    "OAuth {}",
+                    session.token.access_token.as_str()
+                )));
             }
         }
 
         let refresh = stored
             .as_ref()
-            .and_then(|session| session.token.refresh_token.as_deref());
+            .and_then(|session| session.token.refresh_token.as_ref())
+            .map(|token| token.as_str());
         let next = match refresh {
             Some(refresh) => self.refresh(refresh),
             None if account => Err(ureq::Error::StatusCode(401)),
@@ -510,7 +518,7 @@ impl Api {
             }
             result => result?,
         };
-        let header = format!("OAuth {}", token.access_token);
+        let header = zeroize::Zeroizing::new(format!("OAuth {}", token.access_token.as_str()));
         let session = Session::new(&self.id, token);
         if account {
             if session.save(&self.path).is_err() {
@@ -538,11 +546,14 @@ impl Api {
     }
 
     fn new_guest_token(&self) -> Result<Token, ureq::Error> {
-        let credentials = STANDARD.encode(format!("{}:{}", self.id, self.secret).as_bytes());
+        let credentials = zeroize::Zeroizing::new(format!("{}:{}", self.id, self.secret.as_str()));
         self.auth_agent
             .post(TOKEN_URL)
             .header("Accept", "application/json")
-            .header("Authorization", format!("Basic {credentials}"))
+            .header(
+                "Authorization",
+                format!("Basic {}", STANDARD.encode(credentials.as_bytes())),
+            )
             .send_form([("grant_type", "client_credentials")])?
             .body_mut()
             .read_json()
@@ -574,7 +585,7 @@ impl Api {
             .post(format!("{API}/disconnect"))
             .header(
                 "Authorization",
-                format!("OAuth {}", session.token.access_token),
+                format!("OAuth {}", session.token.access_token.as_str()),
             )
             .send_empty()
             .is_ok_and(|response| response.status().is_success());

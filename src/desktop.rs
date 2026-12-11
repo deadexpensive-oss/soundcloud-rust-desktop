@@ -1,4 +1,5 @@
 use crate::{catalog::Catalog, discord::Presence};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use std::{error::Error, ffi::c_void, io, path::PathBuf};
 use tao::{
     dpi::{LogicalSize, PhysicalSize},
@@ -7,7 +8,7 @@ use tao::{
     platform::windows::{IconExtWindows, WindowBuilderExtWindows},
     window::{Icon, WindowBuilder},
 };
-use wry::http::{Method, Response};
+use wry::http::{HeaderMap, Method, Response};
 use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
 const HOME: &str = "http://player.localhost/";
@@ -19,7 +20,7 @@ const CONTENT_POLICY: &str = concat!(
     "img-src 'self' https://*.sndcdn.com; ",
     "connect-src 'self' https://playback.media-streaming.soundcloud.cloud https://*.sndcdn.com; ",
     "media-src blob: https://playback.media-streaming.soundcloud.cloud https://*.sndcdn.com; ",
-    "base-uri 'none'; form-action 'none'"
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 );
 
 pub(crate) fn response(status: u16, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
@@ -29,6 +30,8 @@ pub(crate) fn response(status: u16, content_type: &str, body: Vec<u8>) -> Respon
         .header("Content-Security-Policy", CONTENT_POLICY)
         .header("X-Content-Type-Options", "nosniff")
         .header("Cache-Control", "no-store")
+        .header("Referrer-Policy", "no-referrer")
+        .header("Cross-Origin-Resource-Policy", "same-origin")
         .body(body)
         .expect("static response headers")
 }
@@ -45,6 +48,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     {
         return Ok(());
     }
+    let catalog = Catalog::open(profile.clone())?;
+    let mut random = [0; 32];
+    getrandom::fill(&mut random)
+        .map_err(|_| io::Error::other("Не удалось защитить локальный интерфейс."))?;
+    let request_token = URL_SAFE_NO_PAD.encode(random);
+    let page = include_str!("player.html").replace("__PLAYER_REQUEST_TOKEN__", &request_token);
     let event_loop = EventLoop::new();
 
     let window = WindowBuilder::new()
@@ -55,19 +64,21 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .with_min_inner_size(LogicalSize::new(480.0, 360.0))
         .build(&event_loop)?;
 
-    let catalog = Catalog::open(profile.clone())?;
     let (presence, worker) = Presence::start()?;
     let mut presence_worker = Some(worker);
     let presence_protocol = presence.clone();
     let mut context = WebContext::new(Some(profile.join("WebView2")));
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_asynchronous_custom_protocol("player".into(), move |_, request, responder| {
-            if request.uri().path() == "/discord/presence" {
-                presence_protocol.handle(&request, responder);
-                return;
-            }
-            if request.uri().path().starts_with("/api/") {
-                catalog.handle(&request, responder);
+            let path = request.uri().path();
+            if path.starts_with("/api/") || path == "/discord/presence" {
+                if !is_player_fetch(request.headers(), &request_token) {
+                    responder.respond(response(403, "application/json", b"{}".to_vec()));
+                } else if path == "/discord/presence" {
+                    presence_protocol.handle(&request, responder);
+                } else {
+                    catalog.handle(&request, responder);
+                }
                 return;
             }
             if request.method() != Method::GET {
@@ -76,10 +87,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
 
             let (kind, body) = match request.uri().path() {
-                "/" => (
-                    "text/html; charset=utf-8",
-                    include_bytes!("player.html").as_slice(),
-                ),
+                "/" => ("text/html; charset=utf-8", page.as_bytes()),
                 "/player.css" => (
                     "text/css; charset=utf-8",
                     include_bytes!("player.css").as_slice(),
@@ -144,7 +152,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             responder.respond(response(200, kind, body.to_vec()));
         })
         .with_url("player://localhost/")
-        .with_clipboard(true)
         .with_navigation_handler(|address| address == HOME)
         .with_new_window_req_handler(|address, _| {
             if address == API_HELP || address == DISCORD_PORTAL || is_soundcloud_source(&address) {
@@ -173,6 +180,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     })
 }
 
+fn is_player_fetch(headers: &HeaderMap, request_token: &str) -> bool {
+    headers
+        .get("x-soundwave-token")
+        .is_some_and(|token| token == request_token)
+}
+
 fn is_soundcloud_source(address: &str) -> bool {
     url::Url::parse(address).is_ok_and(|url| {
         url.scheme() == "https"
@@ -197,4 +210,19 @@ pub fn startup_error(error: &str) {
     let title: Vec<u16> = "soundwave\0".encode_utf16().collect();
     // The UTF-16 buffers are NUL-terminated and live through the synchronous call.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn internal_routes_require_the_current_player_token() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_player_fetch(&headers, "current"));
+        headers.insert("x-soundwave-token", "old-instance".parse().unwrap());
+        assert!(!is_player_fetch(&headers, "current"));
+        headers.insert("x-soundwave-token", "current".parse().unwrap());
+        assert!(is_player_fetch(&headers, "current"));
+    }
 }

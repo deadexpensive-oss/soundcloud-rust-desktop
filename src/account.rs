@@ -24,13 +24,16 @@ use windows_sys::Win32::{
     },
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
 };
+use zeroize::{Zeroize, Zeroizing};
 
 pub const REDIRECT: &str = "http://127.0.0.1:8765/callback";
+const CLIENT_ID_ENV: &str = "SOUNDCLOUD_CLIENT_ID";
+const CLIENT_SECRET_ENV: &str = "SOUNDCLOUD_CLIENT_SECRET";
 
 #[derive(Serialize, Deserialize)]
 pub struct Credentials {
     pub client_id: String,
-    pub client_secret: String,
+    pub client_secret: Zeroizing<String>,
 }
 
 impl Credentials {
@@ -48,7 +51,7 @@ impl Credentials {
             hbmBanner: null_mut(),
         };
         let mut id = [0u16; 514];
-        let mut secret = [0u16; 257];
+        let mut secret = Zeroizing::new([0u16; 257]);
         // The buffers live through the synchronous dialog and are sized for the
         // maximum input accepted by the generic credential dialog.
         let status = unsafe {
@@ -67,10 +70,10 @@ impl Credentials {
                     | CREDUI_FLAGS_DO_NOT_PERSIST,
             )
         };
-        let result = if status == 0 {
+        if status == 0 {
             let credentials = Self {
                 client_id: from_wide(&id),
-                client_secret: from_wide(&secret),
+                client_secret: Zeroizing::new(from_wide(&secret[..])),
             }
             .validated()
             .ok_or_else(|| io::Error::other("Enter both SoundCloud API credentials."));
@@ -81,22 +84,26 @@ impl Credentials {
             Ok(false)
         } else {
             Err(io::Error::from_raw_os_error(status as i32))
-        };
-        secret.fill(0);
-        result
+        }
     }
 
     pub fn load(directory: &Path) -> Option<Self> {
-        let from_environment = std::env::var("SOUNDCLOUD_CLIENT_ID")
-            .ok()
-            .zip(std::env::var("SOUNDCLOUD_CLIENT_SECRET").ok())
-            .and_then(|(client_id, client_secret)| {
-                Self {
-                    client_id,
-                    client_secret,
-                }
-                .validated()
-            });
+        let client_id = std::env::var(CLIENT_ID_ENV).ok();
+        let client_secret = std::env::var(CLIENT_SECRET_ENV).ok().map(Zeroizing::new);
+        // Consume process overrides before WebView2 or a browser can inherit them.
+        std::env::remove_var(CLIENT_ID_ENV);
+        std::env::remove_var(CLIENT_SECRET_ENV);
+
+        let from_environment =
+            client_id
+                .zip(client_secret)
+                .and_then(|(client_id, client_secret)| {
+                    Self {
+                        client_id,
+                        client_secret,
+                    }
+                    .validated()
+                });
         from_environment.or_else(|| {
             let encrypted = fs::read(directory.join("api-credentials.dat")).ok()?;
             let data = protect(&encrypted, false).ok()?;
@@ -106,17 +113,18 @@ impl Credentials {
 
     fn validated(mut self) -> Option<Self> {
         self.client_id = self.client_id.trim().to_owned();
-        self.client_secret = self.client_secret.trim().to_owned();
+        let trimmed = self.client_secret.trim();
+        if trimmed.len() != self.client_secret.len() {
+            self.client_secret = Zeroizing::new(trimmed.to_owned());
+        }
         (!self.client_id.is_empty() && !self.client_secret.is_empty()).then_some(self)
     }
 
     fn save(&self, directory: &Path) -> io::Result<()> {
         fs::create_dir_all(directory)?;
         let path = directory.join("api-credentials.dat");
-        let mut data = serde_json::to_vec(self)?;
-        let encrypted = protect(&data, true);
-        data.fill(0);
-        replace_encrypted(&path, encrypted?)
+        let data = Zeroizing::new(serde_json::to_vec(self)?);
+        replace_encrypted(&path, &protect(&data, true)?)
     }
 }
 
@@ -131,9 +139,9 @@ fn from_wide(buffer: &[u16]) -> String {
 
 #[derive(Serialize, Deserialize)]
 pub struct Token {
-    pub access_token: String,
+    pub access_token: Zeroizing<String>,
     pub expires_in: u64,
-    pub refresh_token: Option<String>,
+    pub refresh_token: Option<Zeroizing<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -164,13 +172,12 @@ impl Session {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let encoded = serde_json::to_vec(self)?;
-        let encrypted = protect(&encoded, true)?;
-        replace_encrypted(path, encrypted)
+        let encoded = Zeroizing::new(serde_json::to_vec(self)?);
+        replace_encrypted(path, &protect(&encoded, true)?)
     }
 }
 
-fn replace_encrypted(path: &Path, data: Vec<u8>) -> io::Result<()> {
+fn replace_encrypted(path: &Path, data: &[u8]) -> io::Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&temporary, data)?;
     let result = fs::rename(&temporary, path);
@@ -187,7 +194,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn protect(data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
+fn protect(data: &[u8], encrypt: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     let size = u32::try_from(data.len()).map_err(io::Error::other)?;
     let blob = CRYPT_INTEGER_BLOB {
         cbData: size,
@@ -225,7 +232,9 @@ fn protect(data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
         return Err(io::Error::last_os_error());
     }
     let bytes = unsafe {
-        let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        let buffer = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+        let bytes = Zeroizing::new(buffer.to_vec());
+        buffer.zeroize();
         LocalFree(output.pbData.cast());
         bytes
     };
@@ -439,9 +448,22 @@ mod tests {
 
     #[test]
     fn windows_can_encrypt_and_read_the_same_session() {
-        let clear = b"example-data";
+        let clear = br#"{"client_id":"test-app","token":{"access_token":"test-access","expires_in":3600,"refresh_token":"test-refresh"},"expires_at":0}"#;
         let encrypted = protect(clear, true).unwrap();
-        assert_ne!(encrypted, clear);
-        assert_eq!(protect(&encrypted, false).unwrap(), clear);
+        assert_ne!(encrypted.as_slice(), clear);
+        let decoded = protect(&encrypted, false).unwrap();
+        let session: Session = serde_json::from_slice(&decoded).unwrap();
+        assert_eq!(session.token.access_token.as_str(), "test-access");
+        assert_eq!(serde_json::to_vec(&session).unwrap(), clear);
+    }
+
+    #[test]
+    fn loading_environment_credentials_consumes_the_process_overrides() {
+        std::env::set_var(CLIENT_ID_ENV, "test-app");
+        std::env::set_var(CLIENT_SECRET_ENV, " test-secret ");
+        let credentials = Credentials::load(Path::new(".")).unwrap();
+        assert_eq!(credentials.client_secret.as_str(), "test-secret");
+        assert!(std::env::var_os(CLIENT_ID_ENV).is_none());
+        assert!(std::env::var_os(CLIENT_SECRET_ENV).is_none());
     }
 }

@@ -24,7 +24,7 @@ function sendDiscordActivity(track) {
   const body = JSON.stringify({ application_id: id || null, track });
   if (body === lastDiscordState) return;
   lastDiscordState = body;
-  discordPending = discordPending.then(() => fetch('/discord/presence', {
+  discordPending = discordPending.then(() => playerFetch('/discord/presence', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
   })).catch(() => {});
 }
@@ -53,7 +53,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const input = $('#discord-id');
   const enabled = $('#discord-enabled');
   const message = $('#discord-message');
-  fetch('/discord/presence').then(response => response.json()).then(data => {
+  playerFetch('/discord/presence').then(response => response.json()).then(data => {
     if (discordClientId.test(data.application_id)) {
       defaultDiscordId = data.application_id;
       input.hidden = input.disabled = $('#discord-id-label').hidden = $('#discord-portal').hidden = true;

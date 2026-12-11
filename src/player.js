@@ -868,11 +868,17 @@ $('#start-wave').onclick = () => {
 };
 
 
+function playerFetch(url, options = {}) {
+  const headers = new Headers(options.headers);
+  headers.set('X-Soundwave-Token', $('meta[name="soundwave-token"]').content);
+  return fetch(url, { ...options, headers, mode: 'same-origin', redirect: 'error' });
+}
+
 function api(url, { signal, ...request } = {}) {
   const job = pendingApi.then(async () => {
     signal?.throwIfAborted();
     // Rust finishes requests it has accepted even if WebView cancels their fetch.
-    const response = await fetch(url, request);
+    const response = await playerFetch(url, request);
     const data = await response.json();
     signal?.throwIfAborted();
     if (!response.ok) {

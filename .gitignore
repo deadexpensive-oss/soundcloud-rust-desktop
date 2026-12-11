@@ -3,4 +3,6 @@
 .env.*
 account.dat
 account.lock
+account.*.tmp
 api-credentials.dat
+api-credentials.*.tmp
