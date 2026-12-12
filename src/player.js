@@ -16,7 +16,8 @@ const account = {
   checked: false, connected: false, pending: false, username: '', section: 'likes',
   tracks: [], playlists: [], next: null, selected: null, error: '', busy: false, loginUrl: '', profilePending: false,
 };
-let pendingApi = Promise.resolve();
+const apiQueue = [];
+let apiRunning = false;
 let catalogConfigured = false;
 let playlistPicker;
 let likes = newLikesState();
@@ -874,8 +875,16 @@ function playerFetch(url, options = {}) {
   return fetch(url, { ...options, headers, mode: 'same-origin', redirect: 'error' });
 }
 
-function api(url, { signal, ...request } = {}) {
-  const job = pendingApi.then(async () => {
+async function drainApiQueue() {
+  apiRunning = true;
+  while (apiQueue.length) {
+    await apiQueue.shift()();
+  }
+  apiRunning = false;
+}
+
+function api(url, { signal, priority = false, ...request } = {}) {
+  async function send() {
     signal?.throwIfAborted();
     // Rust finishes requests it has accepted even if WebView cancels their fetch.
     const response = await playerFetch(url, request);
@@ -888,9 +897,13 @@ function api(url, { signal, ...request } = {}) {
       throw error;
     }
     return data;
+  }
+  return new Promise((resolve, reject) => {
+    const job = () => send().then(resolve, reject);
+    if (priority) apiQueue.unshift(job);
+    else apiQueue.push(job);
+    if (!apiRunning) drainApiQueue();
   });
-  pendingApi = job.catch(() => {});
-  return job;
 }
 
 function libraryPage(section, signal, urn, next) {

@@ -5,7 +5,7 @@ use super::{collection, track, Api, API};
 
 const MISSING_STREAM: ureq::Error = ureq::Error::StatusCode(404);
 const FULL_STREAM_FIELDS: &[&str] = &["hls_aac_160_url", "hls_aac_96_url", "hls_mp3_128_url"];
-const FALLBACK_STREAM_FIELDS: &[&str] = &["hls_mp3_128_url", "hls_aac_96_url", "hls_aac_160_url"];
+const FALLBACK_STREAM_FIELDS: &[&str] = &["hls_aac_96_url", "hls_mp3_128_url", "hls_aac_160_url"];
 
 pub(super) struct StreamRequest {
     permalink: Url,
@@ -89,15 +89,17 @@ impl Api {
         let mut url = api_url(&format!("/tracks/soundcloud:tracks:{id}/streams"));
         add_secret(&mut url, secret.as_deref());
         let streams = self.get_json(&url, header)?;
-        let mut last_error = MISSING_STREAM;
+        let mut unavailable = MISSING_STREAM;
         for address in playback_candidates(&streams, source.fallback) {
             match self.signed_media(address, header) {
                 Ok(media) => return Ok(json!({ "url": media })),
-                Err(error @ ureq::Error::StatusCode(401 | 429)) => return Err(error),
-                Err(error) => last_error = error,
+                Err(ureq::Error::StatusCode(404 | 410 | 422)) => {}
+                Err(error @ ureq::Error::StatusCode(403)) => unavailable = error,
+                // Retry a transient failure with a fresh stream request.
+                Err(error) => return Err(error),
             }
         }
-        Err(last_error)
+        Err(unavailable)
     }
 
     fn playlist_audio(
@@ -228,6 +230,7 @@ mod tests {
     fn only_full_stream_fields_are_selected_in_quality_order() {
         let response = json!({
             "hls_aac_160_url": "https://api.soundcloud.com/tracks/test/streams/aac",
+            "hls_aac_96_url": "https://api.soundcloud.com/tracks/test/streams/aac96",
             "hls_mp3_128_url": "https://api.soundcloud.com/tracks/test/streams/mp3",
             "preview_mp3_128_url": "https://api.soundcloud.com/tracks/test/streams/preview"
         });
@@ -236,14 +239,22 @@ mod tests {
             .collect();
         assert_eq!(
             paths,
-            ["/tracks/test/streams/aac", "/tracks/test/streams/mp3"]
+            [
+                "/tracks/test/streams/aac",
+                "/tracks/test/streams/aac96",
+                "/tracks/test/streams/mp3"
+            ]
         );
         let fallback: Vec<_> = playback_candidates(&response, true)
             .map(|url| url.path().to_owned())
             .collect();
         assert_eq!(
             fallback,
-            ["/tracks/test/streams/mp3", "/tracks/test/streams/aac"]
+            [
+                "/tracks/test/streams/aac96",
+                "/tracks/test/streams/mp3",
+                "/tracks/test/streams/aac"
+            ]
         );
 
         let response = json!({

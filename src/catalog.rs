@@ -285,11 +285,18 @@ impl Api {
             Route::Stream(source) => {
                 match self.authenticated(|api, header| api.resolve_playback(&source, header)) {
                     Ok(result) => reply(responder, 200, result),
-                    Err(ureq::Error::StatusCode(403 | 404 | 422)) => {
+                    Err(ureq::Error::StatusCode(404 | 410 | 422)) => {
                         fail(
                             responder,
                             422,
                             "SoundCloud не предоставляет полный поток для этой записи.",
+                        );
+                    }
+                    Err(ureq::Error::StatusCode(403)) => {
+                        fail(
+                            responder,
+                            403,
+                            "SoundCloud ограничил доступ к этому потоку.",
                         );
                     }
                     Err(error) => {
