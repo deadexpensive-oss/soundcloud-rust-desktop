@@ -1,9 +1,9 @@
-#define AppVersion "0.12.5"
+#define AppVersion "0.12.6"
 #define ProjectUrl "https://github.com/deadexpensive-oss/soundcloud-rust-desktop"
 #define PayloadName "soundwave-" + AppVersion + "-Windows-x64.zip"
 #define PayloadUrl ProjectUrl + "/releases/download/v" + AppVersion + "/" + PayloadName
-#define PayloadSha256 "1ff61aa6dd12e668ba3b482868e6c8acac71c56c9590cca9b6d17bfceebeab91"
-#define PayloadExtractedSize "3305677"
+#define PayloadSha256 "7d96225cbf8d426d6b6b64ccb96e0a564b71fa7337ae91bd5c01566fd7019db6"
+#define PayloadExtractedSize "3358756"
 
 [Setup]
 AppId={{BA32C3C4-1253-4930-B712-A4A5E204724C}
@@ -28,6 +28,9 @@ WizardStyle=modern
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
 [Files]
 Source: "{#PayloadUrl}"; DestDir: "{app}"; DestName: "{#PayloadName}"; \
     ExternalSize: {#PayloadExtractedSize}; Hash: "{#PayloadSha256}"; \
@@ -35,6 +38,7 @@ Source: "{#PayloadUrl}"; DestDir: "{app}"; DestName: "{#PayloadName}"; \
 
 [Icons]
 Name: "{userprograms}\soundwave"; Filename: "{app}\soundwave.exe"; WorkingDir: "{app}"
+Name: "{userdesktop}\soundwave"; Filename: "{app}\soundwave.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\soundwave.exe"; Description: "{cm:LaunchProgram,soundwave}"; \

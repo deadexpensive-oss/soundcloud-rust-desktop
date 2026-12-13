@@ -1,4 +1,5 @@
 use serde_json::{json, Value};
+use std::time::Duration;
 use url::Url;
 
 use super::{collection, track, Api, API};
@@ -89,17 +90,20 @@ impl Api {
         let mut url = api_url(&format!("/tracks/soundcloud:tracks:{id}/streams"));
         add_secret(&mut url, secret.as_deref());
         let streams = self.get_json(&url, header)?;
-        let mut unavailable = MISSING_STREAM;
+        let mut failure = MISSING_STREAM;
         for address in playback_candidates(&streams, source.fallback) {
             match self.signed_media(address, header) {
                 Ok(media) => return Ok(json!({ "url": media })),
-                Err(ureq::Error::StatusCode(404 | 410 | 422)) => {}
-                Err(error @ ureq::Error::StatusCode(403)) => unavailable = error,
-                // Retry a transient failure with a fresh stream request.
+                // SoundCloud returned a full rendition, but the CDN URL could not be issued.
+                // Try the other renditions before asking for a fresh set of links.
+                Err(ureq::Error::StatusCode(403 | 404 | 410 | 422)) => {
+                    failure = ureq::Error::StatusCode(502);
+                }
+                Err(error) if super::search_can_retry(&error) => failure = error,
                 Err(error) => return Err(error),
             }
         }
-        Err(unavailable)
+        Err(failure)
     }
 
     fn playlist_audio(
@@ -149,6 +153,9 @@ impl Api {
         let reply = self
             .catalog_agent
             .get(url.as_str())
+            .config()
+            .timeout_global(Some(Duration::from_secs(4)))
+            .build()
             .header("Authorization", header)
             .call()?;
         if !reply.status().is_redirection() {

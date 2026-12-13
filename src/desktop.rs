@@ -1,10 +1,10 @@
-use crate::{catalog::Catalog, discord::Presence};
+use crate::{catalog::Catalog, discord::Presence, mixer::Mixer};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use std::{error::Error, ffi::c_void, io, path::PathBuf};
 use tao::{
     dpi::{LogicalSize, PhysicalSize},
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoop},
+    event_loop::{ControlFlow, EventLoopBuilder},
     platform::windows::{IconExtWindows, WindowBuilderExtWindows},
     window::{Icon, WindowBuilder},
 };
@@ -54,7 +54,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .map_err(|_| io::Error::other("Не удалось защитить локальный интерфейс."))?;
     let request_token = URL_SAFE_NO_PAD.encode(random);
     let page = include_str!("player.html").replace("__PLAYER_REQUEST_TOKEN__", &request_token);
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<bool>::with_user_event().build();
 
     let window = WindowBuilder::new()
         .with_title("soundwave")
@@ -67,8 +67,22 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let (presence, worker) = Presence::start()?;
     let mut presence_worker = Some(worker);
     let presence_protocol = presence.clone();
+    let proxy = event_loop.create_proxy();
     let mut context = WebContext::new(Some(profile.join("WebView2")));
     let webview = WebViewBuilder::new_with_web_context(&mut context)
+        .with_ipc_handler(move |request| {
+            if request.uri() == HOME {
+                match request.body().as_str() {
+                    "audio-playing" => {
+                        let _ = proxy.send_event(true);
+                    }
+                    "audio-idle" => {
+                        let _ = proxy.send_event(false);
+                    }
+                    _ => {}
+                }
+            }
+        })
         .with_asynchronous_custom_protocol("player".into(), move |_, request, responder| {
             let path = request.uri().path();
             if path.starts_with("/api/") || path == "/discord/presence" {
@@ -161,9 +175,18 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         })
         .build(&window)?;
 
+    let mut mixer = Mixer::attach(&webview).ok();
     event_loop.run(move |event, _, flow| {
         let _keep_alive = (&webview, &window, &context);
         *flow = ControlFlow::Wait;
+        if let Some(mixer) = mixer.as_mut() {
+            if let Event::UserEvent(playing) = event {
+                mixer.audio_changed(playing);
+            }
+            if let Some(next) = mixer.update() {
+                *flow = ControlFlow::WaitUntil(next);
+            }
+        }
         match event {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,

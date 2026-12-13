@@ -218,7 +218,7 @@ async function collectWaveBatch(session) {
   const urns = new Set();
   let hasNewSongs = false;
   try {
-    for (let request = 0; request < 3 || !batches.length || (request < 6 && !hasNewSongs); request++) {
+    for (let request = 0; request < 6 && (request < 3 || !hasNewSongs); request++) {
       const source = nextWaveSource(session);
       if (!source) break;
       const query = new URLSearchParams({ urn: source.urn });

@@ -30,7 +30,7 @@ pub const REDIRECT: &str = "http://127.0.0.1:8765/callback";
 const CLIENT_ID_ENV: &str = "SOUNDCLOUD_CLIENT_ID";
 const CLIENT_SECRET_ENV: &str = "SOUNDCLOUD_CLIENT_SECRET";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Credentials {
     pub client_id: String,
     pub client_secret: Zeroizing<String>,

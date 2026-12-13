@@ -13,11 +13,12 @@ const view = {
   search: '', results: [], next: null, message: '', loading: false, task: null,
 };
 const account = {
-  checked: false, connected: false, pending: false, username: '', section: 'likes',
+  checked: false, connected: false, pending: false, exchanging: false, username: '', section: 'likes',
   tracks: [], playlists: [], next: null, selected: null, error: '', busy: false, loginUrl: '', profilePending: false,
 };
 const apiQueue = [];
 let apiRunning = false;
+let accountPoll;
 let catalogConfigured = false;
 let playlistPicker;
 let likes = newLikesState();
@@ -883,11 +884,13 @@ async function drainApiQueue() {
   apiRunning = false;
 }
 
-function api(url, { signal, priority = false, ...request } = {}) {
+function api(url, { signal, priority = false, timeout, ...request } = {}) {
+  const deadline = timeout === undefined ? null : new AbortController();
   async function send() {
     signal?.throwIfAborted();
+    deadline?.signal.throwIfAborted();
     // Rust finishes requests it has accepted even if WebView cancels their fetch.
-    const response = await playerFetch(url, request);
+    const response = await playerFetch(url, { ...request, signal: deadline?.signal });
     const data = await response.json();
     signal?.throwIfAborted();
     if (!response.ok) {
@@ -899,7 +902,12 @@ function api(url, { signal, priority = false, ...request } = {}) {
     return data;
   }
   return new Promise((resolve, reject) => {
-    const job = () => send().then(resolve, reject);
+    const timer = deadline && setTimeout(() => {
+      const error = new Error('SoundCloud не успел подготовить поток.');
+      deadline.abort(error);
+      reject(error);
+    }, timeout);
+    const job = () => send().then(resolve, reject).finally(() => clearTimeout(timer));
     if (priority) apiQueue.unshift(job);
     else apiQueue.push(job);
     if (!apiRunning) drainApiQueue();
@@ -917,6 +925,7 @@ function accountMessage() {
   if (account.error) return account.error;
   if (!account.checked) return 'Проверяем подключение…';
   if (!catalogConfigured) return 'Для входа нужен ключ API, одобренный SoundCloud. Инструкция есть в README архива.';
+  if (account.exchanging) return 'Ответ от браузера получен. Подключаем аккаунт SoundCloud…';
   if (account.pending) return 'Войдите на странице SoundCloud в браузере. Библиотека загрузится автоматически.';
   if (!account.connected) return 'Подключите аккаунт, чтобы открыть лайки, плейлисты и историю.';
   if (account.busy) return 'Загружаем библиотеку SoundCloud…';
@@ -928,15 +937,17 @@ function renderAccount(shown) {
   $('#account-pane').hidden = !shown;
   if (!shown) return;
   $('#signin-card').hidden = account.connected;
-  $('#signin-heading').textContent = account.pending ? 'Ждём подтверждения' : 'Вход в SoundCloud';
+  $('#signin-heading').textContent = account.exchanging ? 'Завершаем вход'
+    : account.pending ? 'Ждём подтверждения' : 'Вход в SoundCloud';
   $('#signin-state').textContent = accountMessage();
   $('#signin-actions').hidden = !account.pending;
   $('#connect').hidden = account.pending;
   $('#connect').disabled = !catalogConfigured || account.busy;
   $('#copy-login').disabled = !account.loginUrl;
+  $('#copy-login').hidden = account.exchanging;
   $('#cancel-login').disabled = account.busy;
   $('#api-help').hidden = !account.checked || catalogConfigured;
-  if (!account.pending) {
+  if (!account.loginUrl) {
     $('#login-link').hidden = true;
     $('#login-link').value = '';
   }
@@ -953,11 +964,13 @@ function renderAccount(shown) {
 }
 
 async function accountState() {
+  clearTimeout(accountPoll);
   try {
-    const data = await api('/api/status');
+    const data = await api('/api/status', { priority: account.pending });
     catalogConfigured = data.configured;
     const wasPending = account.pending;
     account.pending = data.pending;
+    account.exchanging = data.exchanging === true;
     account.loginUrl = data.authorization_url || '';
     const changed = account.connected !== data.connected;
     if (changed) {
@@ -972,10 +985,10 @@ async function accountState() {
       return;
     }
     if (changed && view.name === 'discover') showOverview();
-    if (account.pending) setTimeout(accountState, 700);
+    if (account.pending) accountPoll = setTimeout(accountState, 700);
   } catch (error) {
     account.error = error.message;
-    if (account.pending) setTimeout(accountState, 1000);
+    if (account.pending) accountPoll = setTimeout(accountState, 1000);
   } finally {
     account.checked = true;
     if (view.name === 'account' || view.name === 'wave') render();
@@ -1093,7 +1106,7 @@ async function disconnectAccount() {
   try {
     const data = await api('/api/disconnect', { method: 'POST' });
     Object.assign(account, {
-      connected: false, pending: false, username: '', selected: null, tracks: [], playlists: [],
+      connected: false, pending: false, exchanging: false, username: '', selected: null, tracks: [], playlists: [],
       next: null, loginUrl: '', error: data.revoked ? '' : 'Локальная сессия закрыта. Не удалось подтвердить отзыв доступа в SoundCloud.',
     });
     $('#copy-login').textContent = 'Скопировать ссылку';
@@ -1109,7 +1122,20 @@ async function disconnectAccount() {
   }
 }
 $('#disconnect').onclick = disconnectAccount;
-$('#cancel-login').onclick = disconnectAccount;
+$('#cancel-login').onclick = async () => {
+  account.busy = true;
+  render();
+  try {
+    await api('/api/cancel-login', { method: 'POST', priority: true });
+    $('#copy-login').textContent = 'Скопировать ссылку';
+    await accountState();
+  } catch (error) {
+    account.error = error.message;
+  } finally {
+    account.busy = false;
+    if (view.name === 'account') render();
+  }
+};
 for (const button of document.querySelectorAll('[data-account-section]')) {
   button.onclick = () => {
     const section = button.dataset.accountSection;

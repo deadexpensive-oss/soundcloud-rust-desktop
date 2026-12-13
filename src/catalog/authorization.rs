@@ -7,12 +7,13 @@ use serde_json::json;
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::agent_for;
+use super::{agent_for, new_agent, proxy_for};
 use crate::account::{Callback, Credentials, Token, REDIRECT};
 
 const TOKEN_URL: &str = "https://secure.soundcloud.com/oauth/token";
 const BROKER_ENV: &str = "SOUNDWAVE_AUTH_URL";
 
+#[derive(Clone)]
 pub(super) enum Authorization {
     Local {
         credentials: Credentials,
@@ -52,6 +53,15 @@ impl Authorization {
 
     pub(super) fn hosted(&self) -> bool {
         matches!(self, Self::Hosted { .. })
+    }
+
+    pub(super) fn update_local_proxy(&mut self, system_proxy: &Matcher) {
+        if let Self::Local { agent, .. } = self {
+            let proxy = proxy_for(TOKEN_URL, system_proxy);
+            if agent.config().proxy() != proxy.as_ref() {
+                *agent = new_agent(proxy);
+            }
+        }
     }
 
     pub(super) fn session_key(&self) -> &str {

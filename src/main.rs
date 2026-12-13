@@ -11,6 +11,8 @@ mod catalog;
 mod desktop;
 #[cfg(windows)]
 mod discord;
+#[cfg(windows)]
+mod mixer;
 
 #[cfg(windows)]
 fn main() {

@@ -1,7 +1,7 @@
 use std::{
     fs, io,
     path::PathBuf,
-    sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError},
     time::Duration,
 };
 
@@ -12,7 +12,7 @@ use url::Url;
 use wry::{http::Request, RequestAsyncResponder};
 
 use crate::{
-    account::{PendingLogin, Session},
+    account::{PendingLogin, Session, Token},
     desktop::response,
 };
 
@@ -37,6 +37,7 @@ struct Job {
 enum Route {
     Status,
     Login,
+    CancelLogin,
     Disconnect,
     Stream(StreamRequest),
     Resolve(StreamRequest),
@@ -71,15 +72,23 @@ struct Api {
     account: Option<Session>,
     guest: Option<Session>,
     pending: Option<PendingLogin>,
+    login_exchange: Option<Receiver<Result<Token, ureq::Error>>>,
     login_error: Option<&'static str>,
 }
 
-fn agent_for(target: &str, system_proxy: &Matcher) -> ureq::Agent {
-    let proxy = ureq::Proxy::try_from_env().or_else(|| {
+fn proxy_for(target: &str, system_proxy: &Matcher) -> Option<ureq::Proxy> {
+    ureq::Proxy::try_from_env().or_else(|| {
         let destination = target.parse().ok()?;
         let resolved = system_proxy.intercept(&destination)?;
         ureq::Proxy::new(&resolved.uri().to_string()).ok()
-    });
+    })
+}
+
+fn agent_for(target: &str, system_proxy: &Matcher) -> ureq::Agent {
+    new_agent(proxy_for(target, system_proxy))
+}
+
+fn new_agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .proxy(proxy)
@@ -123,11 +132,12 @@ impl Catalog {
                         account,
                         guest: None,
                         pending: None,
+                        login_exchange: None,
                         login_error: None,
                     };
 
                     loop {
-                        let job = if api.pending.is_some() {
+                        let job = if api.pending.is_some() || api.login_exchange.is_some() {
                             api.poll_login();
                             match receive.recv_timeout(Duration::from_millis(150)) {
                                 Ok(job) => job,
@@ -183,10 +193,22 @@ impl Catalog {
 }
 
 impl Api {
+    fn update_network(&mut self) {
+        let system_proxy = Matcher::from_system();
+        let proxy = proxy_for(API, &system_proxy);
+        if self.catalog_agent.config().proxy() != proxy.as_ref() {
+            self.catalog_agent = new_agent(proxy);
+        }
+        self.auth.update_local_proxy(&system_proxy);
+    }
+
     fn handle(&mut self, Job { route, responder }: Job) {
         if self.auth.hosted()
             && self.account.is_none()
-            && !matches!(route, Route::Status | Route::Login | Route::Disconnect)
+            && !matches!(
+                route,
+                Route::Status | Route::Login | Route::CancelLogin | Route::Disconnect
+            )
         {
             fail(
                 responder,
@@ -201,12 +223,14 @@ impl Api {
                 200,
                 json!({
                     "configured": true, "connected": self.account.is_some(),
-                    "pending": self.pending.is_some(), "error": self.login_error,
+                    "pending": self.pending.is_some() || self.login_exchange.is_some(),
+                    "exchanging": self.login_exchange.is_some(), "error": self.login_error,
                     "authorization_url": self.pending.as_ref().map(PendingLogin::authorization),
                 }),
             ),
             Route::Login => {
-                if self.pending.is_some() || self.account.is_some() {
+                if self.pending.is_some() || self.login_exchange.is_some() || self.account.is_some()
+                {
                     fail(responder, 409, "Вход уже начат или аккаунт подключён.");
                     return;
                 }
@@ -227,6 +251,10 @@ impl Api {
                     }
                     Err(error) => fail(responder, 502, error),
                 }
+            }
+            Route::CancelLogin => {
+                self.cancel_login();
+                reply(responder, 200, json!({ "pending": false }));
             }
             Route::Disconnect => self.disconnect(responder),
             Route::SetTrackLike { id, liked } => {
@@ -295,18 +323,11 @@ impl Api {
             Route::Stream(source) => {
                 match self.authenticated(|api, header| api.resolve_playback(&source, header)) {
                     Ok(result) => reply(responder, 200, result),
-                    Err(ureq::Error::StatusCode(404 | 410 | 422)) => {
+                    Err(ureq::Error::StatusCode(403 | 404 | 410 | 422 | 451)) => {
                         fail(
                             responder,
                             422,
                             "SoundCloud не предоставляет полный поток для этой записи.",
-                        );
-                    }
-                    Err(ureq::Error::StatusCode(403)) => {
-                        fail(
-                            responder,
-                            403,
-                            "SoundCloud ограничил доступ к этому потоку.",
                         );
                     }
                     Err(error) => {
@@ -358,6 +379,20 @@ impl Api {
     }
 
     fn poll_login(&mut self) {
+        if let Some(exchange) = &self.login_exchange {
+            match exchange.try_recv() {
+                Ok(result) => {
+                    self.login_exchange = None;
+                    self.finish_login(result);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.login_exchange = None;
+                    self.login_error = Some("Не удалось завершить вход. Повторите попытку.");
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+            return;
+        }
         let Some(result) = self.pending.as_ref().and_then(PendingLogin::poll) else {
             return;
         };
@@ -369,7 +404,21 @@ impl Api {
                 return;
             }
         };
-        match self.auth.exchange(&callback) {
+        self.update_network();
+        let auth = self.auth.clone();
+        let (send, receive) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("soundcloud-login".into())
+            .spawn(move || {
+                let _ = send.send(auth.exchange(&callback));
+            }) {
+            Ok(_) => self.login_exchange = Some(receive),
+            Err(_) => self.login_error = Some("Не удалось запустить завершение входа."),
+        }
+    }
+
+    fn finish_login(&mut self, result: Result<Token, ureq::Error>) {
+        match result {
             Ok(token) => {
                 let session = Session::new(self.auth.session_key(), token);
                 if session.save(&self.path).is_err() {
@@ -459,6 +508,7 @@ impl Api {
         &mut self,
         request: impl Fn(&Self, &str) -> Result<T, ureq::Error>,
     ) -> Result<T, ureq::Error> {
+        self.update_network();
         let account = self.account.is_some();
         let header = self.authorization(account, false)?;
         match request(self, &header) {
@@ -535,9 +585,14 @@ impl Api {
         Ok(header)
     }
 
-    fn disconnect(&mut self, responder: RequestAsyncResponder) {
+    fn cancel_login(&mut self) {
         self.pending = None;
+        self.login_exchange = None;
         self.login_error = None;
+    }
+
+    fn disconnect(&mut self, responder: RequestAsyncResponder) {
+        self.cancel_login();
         if let Err(error) = fs::remove_file(&self.path) {
             if error.kind() != io::ErrorKind::NotFound {
                 fail(
@@ -556,6 +611,7 @@ impl Api {
             );
             return;
         };
+        self.update_network();
         let revoked = self
             .catalog_agent
             .post(format!("{API}/disconnect"))
@@ -657,6 +713,7 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
     if request.method() == "POST" {
         return match path {
             "/api/login" => Some(Route::Login),
+            "/api/cancel-login" => Some(Route::CancelLogin),
             "/api/disconnect" => Some(Route::Disconnect),
             "/api/playlist-tracks" => {
                 Some(Route::EditPlaylist(PlaylistEdit::parse(request.body())?))
