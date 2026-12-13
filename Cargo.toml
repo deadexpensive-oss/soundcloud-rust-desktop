@@ -1,6 +1,6 @@
 [package]
 name = "soundwave"
-version = "0.12.7"
+version = "0.12.8"
 edition = "2021"
 license = "MIT"
 publish = false

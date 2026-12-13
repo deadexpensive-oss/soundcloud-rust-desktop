@@ -6,16 +6,15 @@ use super::{collection, track, Api, API};
 
 const MISSING_STREAM: ureq::Error = ureq::Error::StatusCode(404);
 const FULL_STREAM_FIELDS: &[&str] = &["hls_aac_160_url", "hls_aac_96_url", "hls_mp3_128_url"];
-const FALLBACK_STREAM_FIELDS: &[&str] = &["hls_aac_96_url", "hls_mp3_128_url", "hls_aac_160_url"];
 
 pub(super) struct StreamRequest {
     permalink: Url,
     track_id: Option<u64>,
-    fallback: bool,
+    attempt: u8,
 }
 
 impl StreamRequest {
-    pub(super) fn new(permalink: &str, urn: Option<&str>, fallback: bool) -> Option<Self> {
+    pub(super) fn new(permalink: &str, urn: Option<&str>, attempt: u8) -> Option<Self> {
         if permalink.len() > 2048 {
             return None;
         }
@@ -34,7 +33,7 @@ impl StreamRequest {
         Some(Self {
             permalink,
             track_id,
-            fallback,
+            attempt,
         })
     }
 
@@ -91,7 +90,7 @@ impl Api {
         add_secret(&mut url, secret.as_deref());
         let streams = self.get_json(&url, header)?;
         let mut failure = MISSING_STREAM;
-        for address in playback_candidates(&streams, source.fallback) {
+        for address in playback_candidates(&streams, source.attempt) {
             match self.signed_media(address, header) {
                 Ok(media) => return Ok(json!({ "url": media })),
                 // SoundCloud returned a full rendition, but the CDN URL could not be issued.
@@ -168,15 +167,21 @@ impl Api {
     }
 }
 
-fn playback_candidates(streams: &Value, fallback: bool) -> impl Iterator<Item = Url> + '_ {
-    let fields = if fallback {
-        FALLBACK_STREAM_FIELDS
-    } else {
-        FULL_STREAM_FIELDS
-    };
-    fields
+fn playback_candidates(streams: &Value, attempt: u8) -> Vec<Url> {
+    let mut candidates = Vec::new();
+    for url in FULL_STREAM_FIELDS
         .iter()
-        .filter_map(move |key| Url::parse(streams.get(key)?.as_str()?).ok())
+        .filter_map(|key| Url::parse(streams.get(key)?.as_str()?).ok())
+    {
+        if !candidates.contains(&url) {
+            candidates.push(url);
+        }
+    }
+    let count = candidates.len();
+    if count > 1 {
+        candidates.rotate_left(usize::from(attempt) % count);
+    }
+    candidates
 }
 
 fn api_url(path: &str) -> Url {
@@ -261,7 +266,8 @@ mod tests {
             "hls_mp3_128_url": "https://api.soundcloud.com/tracks/test/streams/mp3",
             "preview_mp3_128_url": "https://api.soundcloud.com/tracks/test/streams/preview"
         });
-        let paths: Vec<_> = playback_candidates(&response, false)
+        let paths: Vec<_> = playback_candidates(&response, 0)
+            .into_iter()
             .map(|url| url.path().to_owned())
             .collect();
         assert_eq!(
@@ -272,7 +278,8 @@ mod tests {
                 "/tracks/test/streams/mp3"
             ]
         );
-        let fallback: Vec<_> = playback_candidates(&response, true)
+        let fallback: Vec<_> = playback_candidates(&response, 1)
+            .into_iter()
             .map(|url| url.path().to_owned())
             .collect();
         assert_eq!(
@@ -283,11 +290,28 @@ mod tests {
                 "/tracks/test/streams/aac"
             ]
         );
+        assert_eq!(
+            playback_candidates(&response, 2)[0].path(),
+            "/tracks/test/streams/mp3"
+        );
 
         let response = json!({
             "preview_mp3_128_url": "https://api.soundcloud.com/tracks/test/streams/preview"
         });
-        assert!(playback_candidates(&response, false).next().is_none());
-        assert!(playback_candidates(&response, true).next().is_none());
+        assert!(playback_candidates(&response, 0).is_empty());
+        assert!(playback_candidates(&response, 1).is_empty());
+    }
+
+    #[test]
+    fn retries_rotate_only_the_distinct_available_renditions() {
+        let response = json!({
+            "hls_aac_160_url": "https://media.sndcdn.com/high.m3u8",
+            "hls_aac_96_url": "https://media.sndcdn.com/low.m3u8",
+            "hls_mp3_128_url": "https://media.sndcdn.com/low.m3u8"
+        });
+        assert_eq!(playback_candidates(&response, 0)[0].path(), "/high.m3u8");
+        assert_eq!(playback_candidates(&response, 1)[0].path(), "/low.m3u8");
+        assert_eq!(playback_candidates(&response, 2)[0].path(), "/high.m3u8");
+        assert_eq!(playback_candidates(&response, 2).len(), 2);
     }
 }

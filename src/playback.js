@@ -22,6 +22,7 @@ const streamRequestTime = 24000;
 const streamIdleTime = 3 * 60 * 1000;
 const streamRetryLimit = 2;
 const skippedTrackLimit = 4;
+const startupPositionLimit = 0.25;
 
 function shuffleItems(items) {
   const shuffled = [...items];
@@ -217,15 +218,16 @@ async function advancePlayback(direction = 1, allowWrap = true, options) {
     && (!allowWrap || playback.repeat !== 'all' || !order.length) && canRefillWave(session)) {
     await extendWave(session);
     if (wave !== session || playback.queue !== queue || playback.controller !== controller
-      || playback.index !== current) return;
+      || playback.index !== current) return false;
     order = playbackOrder();
   }
   const adjacent = order[order.indexOf(track) + direction];
   const next = adjacent || (allowWrap && playback.repeat === 'all'
     ? order[direction > 0 ? 0 : order.length - 1] : null);
-  if (!next) return;
+  if (!next || (options?.failures && !playback.wantsPlay)) return false;
   if (next === track) await restartCurrentTrack();
   else await playAt(queue.indexOf(next), options);
+  return true;
 }
 
 async function restartCurrentTrack() {
@@ -240,7 +242,8 @@ async function restartCurrentTrack() {
 async function tryPlay(signal) {
   const attempt = playback.attempt;
   if (!attempt || attempt.signal !== signal || signal.aborted) return;
-  if (attempt.refreshOnResume || (attempt.pausedAt && Date.now() - attempt.pausedAt >= streamIdleTime)) {
+  if (attempt.recovering || attempt.refreshOnResume
+    || (attempt.pausedAt && Date.now() - attempt.pausedAt >= streamIdleTime)) {
     await playAt(playback.index, { resume: resumePosition(attempt) });
     return;
   }
@@ -292,7 +295,7 @@ function watchStream() {
     markPlaybackProgress(attempt);
     const delay = remaining();
     if (delay > 0) attempt.watchdog = setTimeout(check, delay);
-    else recoverPlayback(attempt.signal, 'Поток SoundCloud перестал отвечать.');
+    else recoverPlayback(attempt.signal, 'Поток SoundCloud перестал отвечать.', { maySkipStartup: true });
   };
   attempt.watchdog = setTimeout(check, Math.max(0, remaining()));
 }
@@ -308,18 +311,31 @@ function handleStreamError(signal) {
     attempt.refreshOnResume = true;
     return;
   }
-  recoverPlayback(signal, 'SoundCloud не смог воспроизвести этот трек.');
+  recoverPlayback(signal, 'Не удалось воспроизвести поток SoundCloud.', { maySkipStartup: true });
 }
 
-async function recoverPlayback(signal, message, { retry = true, skip = false } = {}) {
+async function recoverPlayback(signal, message, { retry = true, skip = false, maySkipStartup = false } = {}) {
   const attempt = playback.attempt;
   if (signal.aborted || attempt?.signal !== signal || attempt.recovering) return;
   attempt.recovering = true;
   const autoplay = playback.wantsPlay;
   const resume = resumePosition(attempt);
   if (retry && attempt.retries < streamRetryLimit) {
-    await playAt(playback.index, { resume, retries: attempt.retries + 1, failures: attempt.failures, autoplay });
+    await playAt(playback.index, {
+      resume, retries: attempt.retries + 1, failures: attempt.failures,
+      skippedStartup: attempt.skippedStartup, autoplay,
+    });
     return;
+  }
+  const skipStartup = maySkipStartup && resume < startupPositionLimit && !attempt.skippedStartup;
+  if ((skip || skipStartup) && autoplay && attempt.failures < skippedTrackLimit) {
+    clearStreamWatch();
+    audio.pause();
+    playbackStatus('Переходим к следующему треку…');
+    const advanced = await advancePlayback(1, false, {
+      failures: attempt.failures + 1, skippedStartup: attempt.skippedStartup || skipStartup,
+    });
+    if (advanced || signal.aborted || playback.attempt !== attempt) return;
   }
   releaseAudio();
   playback.retryPosition = resume;
@@ -327,12 +343,9 @@ async function recoverPlayback(signal, message, { retry = true, skip = false } =
   playbackStatus(retry ? message + ' Нажмите «Воспроизвести», чтобы повторить.' : message);
   playbackPosition();
   updatePlayButton();
-  if (skip && autoplay && attempt.failures < skippedTrackLimit) {
-    await advancePlayback(1, false, { failures: attempt.failures + 1 });
-  }
 }
 
-async function playAt(index, { resume = 0, retries = 0, failures = 0, autoplay = true } = {}) {
+async function playAt(index, { resume = 0, retries = 0, failures = 0, skippedStartup = false, autoplay = true } = {}) {
   const track = playback.queue[index];
   if (!track || !isFullTrack(track)) return;
   releaseAudio();
@@ -342,7 +355,7 @@ async function playAt(index, { resume = 0, retries = 0, failures = 0, autoplay =
   const { signal } = controller;
   playback.wantsPlay = autoplay;
   playback.attempt = {
-    signal, resume, position: resume, retries, failures, played: 0,
+    signal, resume, position: resume, retries, failures, skippedStartup, played: 0,
     progressAt: performance.now(), progressPosition: resume, watchdog: null,
     recovering: false, started: false, buffering: false, pausedAt: autoplay ? null : Date.now(),
     refreshOnResume: false,
@@ -352,7 +365,7 @@ async function playAt(index, { resume = 0, retries = 0, failures = 0, autoplay =
   try {
     const query = new URLSearchParams({ url: track.url });
     if (track.urn) query.set('urn', track.urn);
-    if (retries) query.set('fallback', '1');
+    if (retries) query.set('attempt', String(retries));
     const request = api('/api/stream?' + query, { signal, priority: true, timeout: streamRequestTime });
     showPlayingTrack(track);
     const stream = await request;
@@ -368,7 +381,7 @@ async function playAt(index, { resume = 0, retries = 0, failures = 0, autoplay =
         order.splice(order.indexOf(track), 1, tracks[0], ...shuffleItems(tracks.slice(1)));
       }
       playback.queue.splice(index, 1, ...tracks);
-      await playAt(index, { failures, autoplay: playback.wantsPlay });
+      await playAt(index, { failures, skippedStartup, autoplay: playback.wantsPlay });
       return;
     }
 
@@ -504,6 +517,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (attempt.played >= 10) {
           attempt.retries = 0;
           attempt.failures = 0;
+          attempt.skippedStartup = false;
         }
       }
       attempt.position = audio.currentTime;

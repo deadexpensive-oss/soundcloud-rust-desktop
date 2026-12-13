@@ -746,16 +746,12 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
             return Some(Route::Stream(StreamRequest::new(
                 param("url")?,
                 param("urn"),
-                param("fallback") == Some("1"),
+                param("attempt")
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(0),
             )?))
         }
-        "/api/resolve" => {
-            return Some(Route::Resolve(StreamRequest::new(
-                param("url")?,
-                None,
-                false,
-            )?))
-        }
+        "/api/resolve" => return Some(Route::Resolve(StreamRequest::new(param("url")?, None, 0)?)),
         "/api/catalog" => ("/tracks".to_owned(), Resource::Search),
         "/api/trending" => {
             let genre = param("genre")?;
