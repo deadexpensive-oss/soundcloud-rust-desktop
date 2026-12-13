@@ -19,7 +19,7 @@ use crate::{
 mod authorization;
 mod playback;
 mod playlists;
-use authorization::Authorization;
+use authorization::{broker_error_message, Authorization};
 use playback::StreamRequest;
 use playlists::PlaylistEdit;
 
@@ -213,12 +213,8 @@ impl Api {
                 self.login_error = None;
                 let client_id = match self.auth.client_id() {
                     Ok(id) => id,
-                    Err(_) => {
-                        fail(
-                            responder,
-                            503,
-                            "Сервер входа soundwave недоступен. Повторите попытку позже.",
-                        );
+                    Err(error) => {
+                        fail(responder, 503, broker_error_message(&error));
                         return;
                     }
                 };
@@ -384,12 +380,7 @@ impl Api {
             }
             Err(error) => {
                 self.login_error = Some(if self.auth.hosted() {
-                    match error {
-                        ureq::Error::StatusCode(400 | 401 | 403) => {
-                            "SoundCloud отклонил вход. Начните вход заново."
-                        }
-                        _ => "Сервер входа soundwave недоступен. Повторите попытку позже.",
-                    }
+                    broker_error_message(&error)
                 } else {
                     "SoundCloud отклонил завершение входа. Проверьте ключ и адрес возврата."
                 });

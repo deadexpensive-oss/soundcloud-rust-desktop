@@ -1,4 +1,4 @@
-use std::{io, path::Path};
+use std::{io, path::Path, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use hyper_util::client::proxy::matcher::Matcher;
@@ -13,14 +13,15 @@ use crate::account::{Callback, Credentials, Token, REDIRECT};
 const TOKEN_URL: &str = "https://secure.soundcloud.com/oauth/token";
 const BROKER_ENV: &str = "SOUNDWAVE_AUTH_URL";
 
-enum Source {
-    Local(Credentials),
-    Hosted(Url),
-}
-
-pub(super) struct Authorization {
-    source: Source,
-    agent: ureq::Agent,
+pub(super) enum Authorization {
+    Local {
+        credentials: Credentials,
+        agent: ureq::Agent,
+    },
+    Hosted {
+        url: Url,
+        public_id: Option<&'static str>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -31,69 +32,62 @@ struct BrokerConfig {
 
 impl Authorization {
     pub(super) fn load(directory: &Path, proxy: &Matcher) -> io::Result<Option<Self>> {
-        let source = if let Some(credentials) = Credentials::load(directory) {
-            Source::Local(credentials)
-        } else {
-            let Some(url) = std::env::var(BROKER_ENV)
-                .ok()
-                .or_else(|| option_env!("SOUNDWAVE_AUTH_URL").map(str::to_owned))
-            else {
-                return Ok(None);
-            };
-            Source::Hosted(parse_broker_url(&url)?)
+        if let Some(credentials) = Credentials::load(directory) {
+            return Ok(Some(Self::Local {
+                credentials,
+                agent: agent_for(TOKEN_URL, proxy),
+            }));
+        }
+        let compiled_url = option_env!("SOUNDWAVE_AUTH_URL");
+        let override_url = std::env::var(BROKER_ENV).ok();
+        let Some(value) = override_url.as_deref().or(compiled_url) else {
+            return Ok(None);
         };
-        let agent = agent_for(
-            match &source {
-                Source::Local(_) => TOKEN_URL,
-                Source::Hosted(url) => url.as_str(),
-            },
-            proxy,
-        );
-        Ok(Some(Self { source, agent }))
+        let url = parse_broker_url(value)?;
+        let compiled_origin = compiled_url.and_then(|value| parse_broker_url(value).ok());
+        let public_id = option_env!("SOUNDWAVE_AUTH_CLIENT_ID")
+            .filter(|id| compiled_origin.as_ref() == Some(&url) && valid_client_id(id));
+        Ok(Some(Self::Hosted { url, public_id }))
     }
 
     pub(super) fn hosted(&self) -> bool {
-        matches!(self.source, Source::Hosted(_))
+        matches!(self, Self::Hosted { .. })
     }
 
     pub(super) fn session_key(&self) -> &str {
-        match &self.source {
-            Source::Local(credentials) => &credentials.client_id,
-            Source::Hosted(url) => url.as_str(),
+        match self {
+            Self::Local { credentials, .. } => &credentials.client_id,
+            Self::Hosted { url, .. } => url.as_str(),
         }
     }
 
     pub(super) fn client_id(&self) -> Result<String, ureq::Error> {
-        match &self.source {
-            Source::Local(credentials) => Ok(credentials.client_id.clone()),
-            Source::Hosted(url) => {
-                let config: BrokerConfig = self
-                    .agent
-                    .get(endpoint(url, "v1/config").as_str())
+        match self {
+            Self::Local { credentials, .. } => Ok(credentials.client_id.clone()),
+            Self::Hosted {
+                public_id: Some(id),
+                ..
+            } => Ok((*id).to_owned()),
+            Self::Hosted { url, .. } => broker_request(url, "v1/config", |agent, endpoint| {
+                let config: BrokerConfig = agent
+                    .get(endpoint)
+                    .header("Accept", "application/json")
                     .call()?
                     .body_mut()
                     .with_config()
                     .limit(4096)
                     .read_json()?;
-                let id = config.client_id;
-                if config.redirect_uri != REDIRECT
-                    || id.is_empty()
-                    || id.len() > 128
-                    || !id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-                {
+                if config.redirect_uri != REDIRECT || !valid_client_id(&config.client_id) {
                     return Err(ureq::Error::StatusCode(502));
                 }
-                Ok(id)
-            }
+                Ok(config.client_id)
+            }),
         }
     }
 
     pub(super) fn exchange(&self, callback: &Callback) -> Result<Token, ureq::Error> {
-        let response = match &self.source {
-            Source::Local(credentials) => self
-                .agent
+        let response = match self {
+            Self::Local { credentials, agent } => agent
                 .post(TOKEN_URL)
                 .header("Accept", "application/json")
                 .send_form([
@@ -104,20 +98,20 @@ impl Authorization {
                     ("code_verifier", callback.verifier.as_str()),
                     ("code", callback.code.as_str()),
                 ])?,
-            Source::Hosted(url) => self
-                .agent
-                .post(endpoint(url, "v1/exchange").as_str())
-                .send_json(
-                    json!({ "code": &callback.code, "code_verifier": &callback.verifier }),
-                )?,
+            Self::Hosted { url, .. } => {
+                return broker_request(url, "v1/exchange", |agent, endpoint| {
+                    read_token(agent.post(endpoint).send_json(
+                        json!({ "code": &callback.code, "code_verifier": &callback.verifier }),
+                    )?)
+                });
+            }
         };
         read_token(response)
     }
 
     pub(super) fn refresh(&self, refresh_token: &str) -> Result<Token, ureq::Error> {
-        let response = match &self.source {
-            Source::Local(credentials) => self
-                .agent
+        let response = match self {
+            Self::Local { credentials, agent } => agent
                 .post(TOKEN_URL)
                 .header("Accept", "application/json")
                 .send_form([
@@ -126,16 +120,21 @@ impl Authorization {
                     ("client_secret", credentials.client_secret.as_str()),
                     ("refresh_token", refresh_token),
                 ])?,
-            Source::Hosted(url) => self
-                .agent
-                .post(endpoint(url, "v1/refresh").as_str())
-                .send_json(json!({ "refresh_token": refresh_token }))?,
+            Self::Hosted { url, .. } => {
+                return broker_request(url, "v1/refresh", |agent, endpoint| {
+                    read_token(
+                        agent
+                            .post(endpoint)
+                            .send_json(json!({ "refresh_token": refresh_token }))?,
+                    )
+                });
+            }
         };
         read_token(response)
     }
 
     pub(super) fn new_guest_token(&self) -> Result<Token, ureq::Error> {
-        let Source::Local(credentials) = &self.source else {
+        let Self::Local { credentials, agent } = self else {
             return Err(ureq::Error::StatusCode(401));
         };
         let client = Zeroizing::new(format!(
@@ -143,8 +142,7 @@ impl Authorization {
             credentials.client_id,
             credentials.client_secret.as_str()
         ));
-        let response = self
-            .agent
+        let response = agent
             .post(TOKEN_URL)
             .header("Accept", "application/json")
             .header(
@@ -153,6 +151,65 @@ impl Authorization {
             )
             .send_form([("grant_type", "client_credentials")])?;
         read_token(response)
+    }
+}
+
+fn valid_client_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn broker_request<T>(
+    url: &Url,
+    path: &str,
+    send: impl Fn(&ureq::Agent, &str) -> Result<T, ureq::Error>,
+) -> Result<T, ureq::Error> {
+    let target = endpoint(url, path);
+    let call = || {
+        let proxy = Matcher::from_system();
+        let agent = agent_for(target.as_str(), &proxy);
+        send(&agent, target.as_str())
+    };
+    match call() {
+        // A refresh token or authorisation code may have been used if the request reached the server.
+        Err(error) if failed_before_send(&error) => {
+            std::thread::sleep(Duration::from_millis(250));
+            call()
+        }
+        result => result,
+    }
+}
+
+fn failed_before_send(error: &ureq::Error) -> bool {
+    matches!(
+        error,
+        ureq::Error::ConnectionFailed
+            | ureq::Error::HostNotFound
+            | ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect)
+    ) || matches!(
+        error,
+        ureq::Error::Io(error) if error.kind() == io::ErrorKind::ConnectionRefused
+    )
+}
+
+pub(super) fn broker_error_message(error: &ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::StatusCode(400 | 401) => "SoundCloud отклонил вход. Начните вход заново.",
+        ureq::Error::StatusCode(429) => "Слишком много попыток входа. Подождите минуту и попробуйте снова.",
+        ureq::Error::StatusCode(403) => "Сервер отклонил запрос на вход (HTTP 403).",
+        ureq::Error::StatusCode(502 | 503) => "Сервер входа временно недоступен. Повторите вход позже.",
+        ureq::Error::ConnectProxyFailed(_) | ureq::Error::InvalidProxyUrl =>
+            "Прокси не пропускает запрос к серверу входа. Проверьте настройки прокси Windows.",
+        ureq::Error::Tls(_) | ureq::Error::NativeTls(_) =>
+            "Не удалось установить HTTPS-соединение с сервером входа. Проверьте сеть и системный прокси.",
+        ureq::Error::Timeout(_) =>
+            "Сервер входа не ответил вовремя. Проверьте подключение и повторите вход.",
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Io(_) =>
+            "Не удалось подключиться к серверу входа. Проверьте подключение и системный прокси.",
+        _ => "Не удалось завершить вход в SoundCloud. Повторите попытку.",
     }
 }
 
@@ -206,5 +263,27 @@ mod tests {
         ] {
             assert!(parse_broker_url(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn bundled_public_client_id_can_start_oauth_without_a_network_request() {
+        let auth = Authorization::Hosted {
+            url: parse_broker_url("https://offline.invalid/").unwrap(),
+            public_id: Some("example-id"),
+        };
+        assert_eq!(auth.client_id().unwrap(), "example-id");
+    }
+
+    #[test]
+    fn only_connection_setup_errors_allow_resending_oauth_tokens() {
+        assert!(failed_before_send(&ureq::Error::ConnectionFailed));
+        assert!(failed_before_send(&ureq::Error::Timeout(
+            ureq::Timeout::Connect
+        )));
+        assert!(!failed_before_send(&ureq::Error::Timeout(
+            ureq::Timeout::RecvResponse
+        )));
+        assert!(!failed_before_send(&ureq::Error::StatusCode(502)));
+        assert!(!failed_before_send(&ureq::Error::StatusCode(429)));
     }
 }
