@@ -1,0 +1,15 @@
+name = "soundwave-auth"
+main = "cloudflare.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[[ratelimits]]
+name = "AUTH_PER_ADDRESS"
+namespace_id = "6121381"
+simple = { limit = 12, period = 60 }
+
+[[ratelimits]]
+name = "AUTH_PER_LOCATION"
+namespace_id = "6121382"
+simple = { limit = 180, period = 60 }

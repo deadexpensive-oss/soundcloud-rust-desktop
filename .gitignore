@@ -1,6 +1,9 @@
 /target/
 .env
 .env.*
+.dev.vars
+.dev.vars.*
+/auth-server/.wrangler/
 account.dat
 account.lock
 account.*.tmp

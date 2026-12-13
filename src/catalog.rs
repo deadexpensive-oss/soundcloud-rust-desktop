@@ -5,7 +5,6 @@ use std::{
     time::Duration,
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use hyper_util::client::proxy::matcher::Matcher;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -13,17 +12,18 @@ use url::Url;
 use wry::{http::Request, RequestAsyncResponder};
 
 use crate::{
-    account::{Callback, Credentials, PendingLogin, Session, Token, REDIRECT},
+    account::{PendingLogin, Session},
     desktop::response,
 };
 
+mod authorization;
 mod playback;
 mod playlists;
+use authorization::Authorization;
 use playback::StreamRequest;
 use playlists::PlaylistEdit;
 
 const API: &str = "https://api.soundcloud.com";
-const TOKEN_URL: &str = "https://secure.soundcloud.com/oauth/token";
 
 pub struct Catalog {
     jobs: Option<SyncSender<Job>>,
@@ -66,9 +66,7 @@ struct NextPage {
 
 struct Api {
     catalog_agent: ureq::Agent,
-    auth_agent: ureq::Agent,
-    id: String,
-    secret: zeroize::Zeroizing<String>,
+    auth: Authorization,
     path: PathBuf,
     account: Option<Session>,
     guest: Option<Session>,
@@ -99,11 +97,8 @@ fn agent_for(target: &str, system_proxy: &Matcher) -> ureq::Agent {
 
 impl Catalog {
     pub fn open(directory: PathBuf) -> io::Result<Self> {
-        let jobs = if let Some(Credentials {
-            client_id: id,
-            client_secret: secret,
-        }) = Credentials::load(&directory)
-        {
+        let proxy = Matcher::from_system();
+        let jobs = if let Some(auth) = Authorization::load(&directory, &proxy)? {
             fs::create_dir_all(&directory)?;
             let session_lock = fs::OpenOptions::new()
                 .create(true)
@@ -120,13 +115,10 @@ impl Catalog {
                 .spawn(move || {
                     let _session_lock = session_lock;
                     let path = directory.join("account.dat");
-                    let account = Session::load(&path, &id);
-                    let system_proxy = Matcher::from_system();
+                    let account = Session::load(&path, auth.session_key());
                     let mut api = Api {
-                        catalog_agent: agent_for(API, &system_proxy),
-                        auth_agent: agent_for(TOKEN_URL, &system_proxy),
-                        id,
-                        secret,
+                        catalog_agent: agent_for(API, &proxy),
+                        auth,
                         path,
                         account,
                         guest: None,
@@ -192,6 +184,17 @@ impl Catalog {
 
 impl Api {
     fn handle(&mut self, Job { route, responder }: Job) {
+        if self.auth.hosted()
+            && self.account.is_none()
+            && !matches!(route, Route::Status | Route::Login | Route::Disconnect)
+        {
+            fail(
+                responder,
+                401,
+                "Войдите в SoundCloud, чтобы открыть каталог и библиотеку.",
+            );
+            return;
+        }
         match route {
             Route::Status => reply(
                 responder,
@@ -208,7 +211,18 @@ impl Api {
                     return;
                 }
                 self.login_error = None;
-                match PendingLogin::start(&self.id) {
+                let client_id = match self.auth.client_id() {
+                    Ok(id) => id,
+                    Err(_) => {
+                        fail(
+                            responder,
+                            503,
+                            "Сервер входа soundwave недоступен. Повторите попытку позже.",
+                        );
+                        return;
+                    }
+                };
+                match PendingLogin::start(&client_id) {
                     Ok(login) => {
                         let data =
                             json!({ "pending": true, "authorization_url": login.authorization() });
@@ -359,36 +373,28 @@ impl Api {
                 return;
             }
         };
-        match self.exchange(&callback) {
+        match self.auth.exchange(&callback) {
             Ok(token) => {
-                let session = Session::new(&self.id, token);
+                let session = Session::new(self.auth.session_key(), token);
                 if session.save(&self.path).is_err() {
                     self.login_error =
                         Some("Вход выполнен. Сессию не удалось сохранить между запусками.");
                 }
                 self.account = Some(session);
             }
-            Err(_) => {
-                self.login_error =
-                    Some("SoundCloud отклонил завершение входа. Проверьте ключ и адрес возврата.")
+            Err(error) => {
+                self.login_error = Some(if self.auth.hosted() {
+                    match error {
+                        ureq::Error::StatusCode(400 | 401 | 403) => {
+                            "SoundCloud отклонил вход. Начните вход заново."
+                        }
+                        _ => "Сервер входа soundwave недоступен. Повторите попытку позже.",
+                    }
+                } else {
+                    "SoundCloud отклонил завершение входа. Проверьте ключ и адрес возврата."
+                });
             }
         }
-    }
-
-    fn exchange(&self, callback: &Callback) -> Result<Token, ureq::Error> {
-        self.auth_agent
-            .post(TOKEN_URL)
-            .header("Accept", "application/json")
-            .send_form([
-                ("grant_type", "authorization_code"),
-                ("client_id", self.id.as_str()),
-                ("client_secret", self.secret.as_str()),
-                ("redirect_uri", REDIRECT),
-                ("code_verifier", callback.verifier.as_str()),
-                ("code", callback.code.as_str()),
-            ])?
-            .body_mut()
-            .read_json()
     }
 
     fn get_resource(&mut self, url: &Url, kind: Resource) -> Result<Value, ureq::Error> {
@@ -510,9 +516,9 @@ impl Api {
             .and_then(|session| session.token.refresh_token.as_ref())
             .map(|token| token.as_str());
         let next = match refresh {
-            Some(refresh) => self.refresh(refresh),
+            Some(refresh) => self.auth.refresh(refresh),
             None if account => Err(ureq::Error::StatusCode(401)),
-            None => self.new_guest_token(),
+            None => self.auth.new_guest_token(),
         };
         let token = match next {
             Err(ureq::Error::StatusCode(400 | 401)) if account => {
@@ -521,12 +527,12 @@ impl Api {
                 return Err(ureq::Error::StatusCode(401));
             }
             Err(ureq::Error::StatusCode(400 | 401)) if refresh.is_some() => {
-                self.new_guest_token()?
+                self.auth.new_guest_token()?
             }
             result => result?,
         };
         let header = zeroize::Zeroizing::new(format!("OAuth {}", token.access_token.as_str()));
-        let session = Session::new(&self.id, token);
+        let session = Session::new(self.auth.session_key(), token);
         if account {
             if session.save(&self.path).is_err() {
                 self.login_error = Some("Сессию не удалось сохранить между запусками.");
@@ -536,34 +542,6 @@ impl Api {
             self.guest = Some(session);
         }
         Ok(header)
-    }
-
-    fn refresh(&self, refresh: &str) -> Result<Token, ureq::Error> {
-        self.auth_agent
-            .post(TOKEN_URL)
-            .header("Accept", "application/json")
-            .send_form([
-                ("grant_type", "refresh_token"),
-                ("client_id", self.id.as_str()),
-                ("client_secret", self.secret.as_str()),
-                ("refresh_token", refresh),
-            ])?
-            .body_mut()
-            .read_json()
-    }
-
-    fn new_guest_token(&self) -> Result<Token, ureq::Error> {
-        let credentials = zeroize::Zeroizing::new(format!("{}:{}", self.id, self.secret.as_str()));
-        self.auth_agent
-            .post(TOKEN_URL)
-            .header("Accept", "application/json")
-            .header(
-                "Authorization",
-                format!("Basic {}", STANDARD.encode(credentials.as_bytes())),
-            )
-            .send_form([("grant_type", "client_credentials")])?
-            .body_mut()
-            .read_json()
     }
 
     fn disconnect(&mut self, responder: RequestAsyncResponder) {
