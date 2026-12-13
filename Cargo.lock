@@ -1914,7 +1914,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "soundwave"
-version = "0.12.6"
+version = "0.12.7"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",
@@ -1926,7 +1926,6 @@ dependencies = [
  "tao",
  "ureq",
  "url",
- "webview2-com",
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "wry",

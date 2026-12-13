@@ -1,9 +1,8 @@
 'use strict';
 
-const audio = document.querySelector('#audio-output');
-const systemMedia = navigator.mediaSession;
+const audio = window.soundwaveAudio;
 const playback = {
-  queue: [], index: -1, controller: null, hls: null, ready: false, fromAccount: false,
+  queue: [], index: -1, controller: null, ready: false, fromAccount: false,
   shuffle: false, repeat: 'off', shuffledQueue: null, shuffledOrder: [],
   attempt: null, wantsPlay: false, retryPosition: 0,
 };
@@ -14,7 +13,6 @@ const repeatLabels = {
   one: 'Повтор одного трека',
 };
 const playbackModesKey = 'soundcloud-playback-modes';
-let hlsLibrary;
 let displayedTrack;
 let recordReveal;
 let coverSlide;
@@ -74,25 +72,6 @@ function savePlaybackModes() {
   }
 }
 
-function hlsDecoder() {
-  if (!hlsLibrary) {
-    hlsLibrary = new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = '/hls.light.min.js';
-      script.onload = () => resolve(window.Hls);
-      script.onerror = () => {
-        script.remove();
-        reject(new Error('Не удалось запустить аудиоплеер.'));
-      };
-      document.head.append(script);
-    }).catch(error => {
-      hlsLibrary = null;
-      throw error;
-    });
-  }
-  return hlsLibrary;
-}
-
 function playbackStatus(message) {
   const status = $('#playback-status');
   status.textContent = message;
@@ -106,13 +85,9 @@ function releaseAudio() {
   playback.wantsPlay = false;
   clearDiscordActivity();
   playback.controller?.abort();
-  playback.hls?.destroy();
   playback.controller = null;
-  playback.hls = null;
   playback.ready = false;
-  audio.pause();
-  audio.removeAttribute('src');
-  audio.load();
+  audio.reset();
 }
 
 function stopPlayback() {
@@ -122,10 +97,6 @@ function stopPlayback() {
   playback.fromAccount = false;
   playback.shuffledQueue = null;
   playback.shuffledOrder = [];
-  if (systemMedia) {
-    systemMedia.metadata = null;
-    systemMedia.playbackState = 'none';
-  }
   $('#now-playing').hidden = true;
   displayedTrack = null;
   document.body.classList.remove('has-player');
@@ -158,9 +129,6 @@ function updatePlayButton() {
   const button = $('#toggle-play');
   button.textContent = playback.wantsPlay ? '\uE769' : '\uE768';
   button.setAttribute('aria-label', playback.wantsPlay ? 'Пауза' : 'Воспроизвести');
-  if (systemMedia) {
-    systemMedia.playbackState = playback.index < 0 ? 'none' : audio.paused ? 'paused' : 'playing';
-  }
   updatePlaybackHighlight();
   updateRecordMotion();
 }
@@ -175,19 +143,12 @@ function updateQueueButtons() {
   const wrap = playback.repeat === 'all' && order.length > 0;
   $('#previous').disabled = position <= 0 && !wrap;
   $('#next').disabled = !order[position + 1] && !wrap && !canRefillWave(wave);
-  if (systemMedia) {
-    systemMedia.setActionHandler('previoustrack', $('#previous').disabled ? null : previousTrack);
-    systemMedia.setActionHandler('nexttrack', $('#next').disabled ? null : nextTrack);
-  }
+  audio.controls(!$('#previous').disabled, !$('#next').disabled);
 }
 
 function showPlayingTrack(track) {
   $('#playing-title').textContent = track.title;
   $('#playing-artist').textContent = track.artist;
-  if (systemMedia) {
-    systemMedia.metadata = new MediaMetadata(track.private
-      ? { title: 'soundwave' } : { title: track.title, artist: track.artist });
-  }
   const artwork = $('#playing-artwork');
   artwork.hidden = !track.artwork;
   if (track.artwork) artwork.src = track.artwork;
@@ -289,15 +250,7 @@ async function tryPlay(signal) {
   playback.wantsPlay = true;
   updatePlayButton();
   watchStream();
-  try {
-    await audio.play();
-  } catch (error) {
-    if (signal.aborted || !playback.wantsPlay || error.name === 'AbortError') return;
-    if (error.name === 'NotAllowedError') {
-      pausePlayback();
-      playbackStatus('Нажмите «Воспроизвести», чтобы включить звук.');
-    } else await recoverPlayback(signal, 'Не удалось начать воспроизведение.');
-  }
+  audio.play();
 }
 
 function clearStreamWatch() {
@@ -419,30 +372,7 @@ async function playAt(index, { resume = 0, retries = 0, failures = 0, autoplay =
       return;
     }
 
-    if (!audio.canPlayType('application/vnd.apple.mpegurl')) {
-      const Hls = await hlsDecoder();
-      signal.throwIfAborted();
-      if (!Hls?.isSupported()) {
-        await recoverPlayback(signal, 'В этой версии WebView2 недоступно воспроизведение AAC.', { retry: false, skip: false });
-        return;
-      }
-      const hls = new Hls({
-        enableWorker: false, startPosition: resume || -1,
-        maxBufferLength: 18, maxMaxBufferLength: 36, backBufferLength: 18,
-      });
-      playback.hls = hls;
-      hls.on(Hls.Events.ERROR, (_, event) => {
-        const rejected = event.type === Hls.ErrorTypes?.NETWORK_ERROR
-          && [401, 403, 410].includes(event.response?.code);
-        if (event.fatal || rejected) handleStreamError(signal);
-      });
-      hls.loadSource(stream.url);
-      hls.attachMedia(audio);
-    } else {
-      audio.src = stream.url;
-    }
-
-    signal.throwIfAborted();
+    audio.open(stream.url, resume, track);
     playback.ready = true;
     $('#toggle-play').disabled = false;
     updatePlayButton();
@@ -506,19 +436,18 @@ document.addEventListener('DOMContentLoaded', () => {
       updatePlayButton();
     } else playAt(playback.index, { resume: playback.retryPosition });
   };
-  if (systemMedia) {
-    systemMedia.setActionHandler('play', () => {
-      if (!playback.wantsPlay && playback.index >= 0) $('#toggle-play').click();
-    });
-    systemMedia.setActionHandler('pause', pausePlayback);
-  }
+  audio.addEventListener('mediakey', event => {
+    if (event.detail === 'play' && !playback.wantsPlay && playback.index >= 0) $('#toggle-play').click();
+    if (event.detail === 'pause') pausePlayback();
+    if (event.detail === 'next' && !$('#next').disabled) nextTrack();
+    if (event.detail === 'previous' && !$('#previous').disabled) previousTrack();
+  });
   document.addEventListener('visibilitychange', updateRecordMotion);
   $('#playing-artwork').onerror = event => { event.target.hidden = true; };
-  audio.addEventListener('play', updatePlayButton);
   audio.addEventListener('playing', () => {
     const attempt = playback.attempt;
     if (!attempt || !playback.ready) return;
-    window.ipc?.postMessage('audio-playing');
+    updatePlayButton();
     if (!attempt.started) {
       attempt.progressAt = performance.now();
       clearStreamWatch();
@@ -541,12 +470,8 @@ document.addEventListener('DOMContentLoaded', () => {
     watchStream();
   });
   audio.addEventListener('loadedmetadata', () => {
-    const attempt = playback.attempt;
-    if (attempt?.resume && Number.isFinite(audio.duration)) {
-      audio.currentTime = Math.min(attempt.resume, Math.max(0, audio.duration - 0.1));
-      attempt.resume = 0;
-      playbackPosition();
-    }
+    if (playback.attempt) playback.attempt.resume = 0;
+    playbackPosition();
   });
   audio.addEventListener('seeking', () => {
     const attempt = playback.attempt;
@@ -564,7 +489,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 300);
   });
   audio.addEventListener('pause', () => {
-    if (audio.paused) window.ipc?.postMessage('audio-idle');
     updatePlayButton();
     clearTimeout(discordSeekTimer);
     discordSeekTimer = undefined;
@@ -591,7 +515,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (playback.attempt && audio.error) handleStreamError(playback.attempt.signal);
   });
   audio.addEventListener('ended', () => {
-    window.ipc?.postMessage('audio-idle');
     playback.wantsPlay = false;
     clearStreamWatch();
     updatePlayButton();

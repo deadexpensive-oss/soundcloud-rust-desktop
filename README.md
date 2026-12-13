@@ -2,7 +2,7 @@
 
 В сборку входит шрифт Manrope с кириллицей и его [лицензия SIL Open Font License](https://github.com/google/fonts/blob/main/ofl/manrope/OFL.txt).
 
-Неофициальный клиент на Rust с поиском, списками треков, плейлистами и плеером в одном окне. Встроенный плеер поддерживает очередь, паузу, перемотку, громкость, перемешивание и повтор очереди или одного трека. Медиаклавиши Windows управляют воспроизведением и в свёрнутом окне. При воспроизведении у soundwave появляется собственный регулятор в микшере громкости Windows. В «Обзоре» есть живые подборки SoundCloud.
+Неофициальный клиент на Rust с поиском, списками треков, плейлистами и плеером в одном окне. Встроенный плеер поддерживает очередь, паузу, перемотку, громкость, перемешивание и повтор очереди или одного трека. Медиаклавиши Windows управляют воспроизведением и в свёрнутом окне. Звук воспроизводится в процессе soundwave через Windows Media Player API. Во время воспроизведения у soundwave появляется свой ползунок в разделе «Система → Звук → Громкость» Windows 11 и в классическом микшере. В «Обзоре» есть живые подборки SoundCloud.
 
 ## Мой SoundCloud
 
@@ -68,4 +68,4 @@ cargo build --release --locked
 
 Исходный код распространяется по [лицензии MIT](LICENSE).
 
-Встроенный [HLS.js 1.7.5](https://github.com/video-dev/hls.js/tree/v1.7.5) распространяется по [Apache 2.0](src/assets/Apache-2.0.txt). [Логотип SoundCloud](https://developers.soundcloud.com/docs/api/buttons-logos#assets-for-attributing-soundcloud-users-and-data) используется для указания источника аудио.
+[Логотип SoundCloud](https://developers.soundcloud.com/docs/api/buttons-logos#assets-for-attributing-soundcloud-users-and-data) используется для указания источника аудио.

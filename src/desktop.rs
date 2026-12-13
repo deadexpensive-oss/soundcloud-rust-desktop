@@ -1,4 +1,4 @@
-use crate::{catalog::Catalog, discord::Presence, mixer::Mixer};
+use crate::{audio, catalog::Catalog, discord::Presence};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use std::{error::Error, ffi::c_void, io, path::PathBuf};
 use tao::{
@@ -18,8 +18,7 @@ const DISCORD_PORTAL: &str = "https://discord.com/developers/applications";
 const CONTENT_POLICY: &str = concat!(
     "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; ",
     "img-src 'self' https://*.sndcdn.com; ",
-    "connect-src 'self' https://playback.media-streaming.soundcloud.cloud https://*.sndcdn.com; ",
-    "media-src blob: https://playback.media-streaming.soundcloud.cloud https://*.sndcdn.com; ",
+    "connect-src 'self'; ",
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 );
 
@@ -54,7 +53,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .map_err(|_| io::Error::other("Не удалось защитить локальный интерфейс."))?;
     let request_token = URL_SAFE_NO_PAD.encode(random);
     let page = include_str!("player.html").replace("__PLAYER_REQUEST_TOKEN__", &request_token);
-    let event_loop = EventLoopBuilder::<bool>::with_user_event().build();
+    let event_loop = EventLoopBuilder::<audio::Event>::with_user_event().build();
 
     let window = WindowBuilder::new()
         .with_title("soundwave")
@@ -68,18 +67,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut presence_worker = Some(worker);
     let presence_protocol = presence.clone();
     let proxy = event_loop.create_proxy();
+    let mut audio = audio::Output::new(proxy.clone());
     let mut context = WebContext::new(Some(profile.join("WebView2")));
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_ipc_handler(move |request| {
-            if request.uri() == HOME {
-                match request.body().as_str() {
-                    "audio-playing" => {
-                        let _ = proxy.send_event(true);
-                    }
-                    "audio-idle" => {
-                        let _ = proxy.send_event(false);
-                    }
-                    _ => {}
+            if request.uri() == HOME && request.body().len() <= 16_384 {
+                if let Ok(command) = serde_json::from_str(request.body()) {
+                    let _ = proxy.send_event(audio::Event::Command(command));
                 }
             }
         })
@@ -114,6 +108,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     "text/javascript; charset=utf-8",
                     include_bytes!("playback.js").as_slice(),
                 ),
+                "/windows-audio.js" => (
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("windows-audio.js").as_slice(),
+                ),
                 "/discord.js" => (
                     "text/javascript; charset=utf-8",
                     include_bytes!("discord.js").as_slice(),
@@ -129,10 +127,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 "/playlist-library.js" => (
                     "text/javascript; charset=utf-8",
                     include_bytes!("playlist-library.js").as_slice(),
-                ),
-                "/hls.light.min.js" => (
-                    "text/javascript; charset=utf-8",
-                    include_bytes!("assets/hls.light.min.js").as_slice(),
                 ),
                 "/soundcloud-source.png" => (
                     "image/png",
@@ -175,19 +169,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         })
         .build(&window)?;
 
-    let mut mixer = Mixer::attach(&webview).ok();
     event_loop.run(move |event, _, flow| {
         let _keep_alive = (&webview, &window, &context);
         *flow = ControlFlow::Wait;
-        if let Some(mixer) = mixer.as_mut() {
-            if let Event::UserEvent(playing) = event {
-                mixer.audio_changed(playing);
-            }
-            if let Some(next) = mixer.update() {
-                *flow = ControlFlow::WaitUntil(next);
-            }
-        }
         match event {
+            Event::UserEvent(event) => audio.handle(event, &webview),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -197,8 +183,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     let _ = worker.join();
                 }
                 *flow = ControlFlow::Exit;
+                return;
             }
             _ => {}
+        }
+        if let Some(next) = audio.update(&webview) {
+            *flow = ControlFlow::WaitUntil(next);
         }
     })
 }

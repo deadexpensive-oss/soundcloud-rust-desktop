@@ -217,7 +217,7 @@ fn is_catalog_resource(url: &Url) -> bool {
         && (url.path().starts_with("/tracks/") || url.path().starts_with("/playlists/"))
 }
 
-fn is_media(url: &Url) -> bool {
+pub(crate) fn is_media(url: &Url) -> bool {
     valid_https(url)
         && url.path().ends_with(".m3u8")
         && url.host_str().is_some_and(|host| {
@@ -232,6 +232,26 @@ fn redirect_to(base: &Url, headers: &ureq::http::HeaderMap) -> Option<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_playback_accepts_only_https_manifests_from_soundcloud_media_hosts() {
+        for allowed in [
+            "https://playback.media-streaming.soundcloud.cloud/audio.m3u8?Policy=signed",
+            "https://cf-media.sndcdn.com/audio.m3u8",
+        ] {
+            assert!(is_media(&Url::parse(allowed).unwrap()));
+        }
+        for rejected in [
+            "file:///C:/Users/Public/audio.m3u8",
+            "https://other.invalid/audio.m3u8",
+            "https://media.sndcdn.com.other.invalid/audio.m3u8",
+            "https://user@media.sndcdn.com/audio.m3u8",
+            "http://media.sndcdn.com/audio.m3u8",
+            "https://media.sndcdn.com/audio.mp3",
+        ] {
+            assert!(!is_media(&Url::parse(rejected).unwrap()));
+        }
+    }
 
     #[test]
     fn only_full_stream_fields_are_selected_in_quality_order() {

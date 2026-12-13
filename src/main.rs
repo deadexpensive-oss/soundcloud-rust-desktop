@@ -6,13 +6,13 @@
 #[cfg(windows)]
 mod account;
 #[cfg(windows)]
+mod audio;
+#[cfg(windows)]
 mod catalog;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod discord;
-#[cfg(windows)]
-mod mixer;
 
 #[cfg(windows)]
 fn main() {

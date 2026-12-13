@@ -18,6 +18,7 @@ use crate::{
 
 mod authorization;
 mod playback;
+pub(crate) use playback::is_media as is_soundcloud_media;
 mod playlists;
 use authorization::{broker_error_message, Authorization};
 use playback::StreamRequest;
