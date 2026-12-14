@@ -52,7 +52,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     getrandom::fill(&mut random)
         .map_err(|_| io::Error::other("Не удалось защитить локальный интерфейс."))?;
     let request_token = URL_SAFE_NO_PAD.encode(random);
-    let page = include_str!("player.html").replace("__PLAYER_REQUEST_TOKEN__", &request_token);
+    let page = include_str!("player.html")
+        .replace("__PLAYER_REQUEST_TOKEN__", &request_token)
+        .replace("__SOUNDWAVE_VERSION__", env!("CARGO_PKG_VERSION"));
     let event_loop = EventLoopBuilder::<audio::Event>::with_user_event().build();
 
     let window = WindowBuilder::new()
@@ -115,6 +117,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 "/discord.js" => (
                     "text/javascript; charset=utf-8",
                     include_bytes!("discord.js").as_slice(),
+                ),
+                "/settings.js" => (
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("settings.js").as_slice(),
                 ),
                 "/wave.js" => (
                     "text/javascript; charset=utf-8",

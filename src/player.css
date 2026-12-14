@@ -276,14 +276,43 @@ h2 { margin: 0 0 12px; font-size: 21px; letter-spacing: -.03em; }
 @media (prefers-reduced-motion: reduce) { .slider .slider-fill, .slider .slider-rail::after { transition-duration: 0s; } }
 #playback-status { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 4px 0 0; color: var(--warning); font-size: 12px; }
 
+body.holiday-theme #now-playing::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 100%;
+  height: 10px;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at bottom, #f3f9ff 0 64%, transparent 67%) 4% 100% / clamp(42px, 8vw, 105px) 10px no-repeat,
+    radial-gradient(ellipse at bottom, #dceaf5 0 66%, transparent 69%) 9% 100% / clamp(32px, 7vw, 90px) 7px no-repeat,
+    radial-gradient(ellipse at bottom, #e9f4fc 0 64%, transparent 67%) 39% 100% / clamp(25px, 5vw, 64px) 6px no-repeat,
+    radial-gradient(ellipse at bottom, #dfeefa 0 64%, transparent 67%) 87% 100% / clamp(32px, 6vw, 80px) 7px no-repeat,
+    radial-gradient(ellipse at bottom, #f3f9ff 0 64%, transparent 67%) 93% 100% / clamp(36px, 7vw, 95px) 9px no-repeat;
+}
+#holiday-snow { position: fixed; inset: 0; z-index: 2; overflow: hidden; pointer-events: none; }
+.holiday-flake {
+  position: absolute;
+  top: -18px;
+  left: var(--snow-x);
+  font: var(--snow-size)/1 "Segoe UI Symbol", sans-serif;
+  color: #eef6ff;
+  opacity: var(--snow-opacity);
+}
+
 dialog { width: min(410px, calc(100% - 32px)); background: #1e1e21; color: inherit; border: 1px solid #3d3d44; border-radius: 13px; padding: 22px; }
 dialog::backdrop { background: #08080ab8; }
 dialog label { display: block; margin: 10px 0 6px; }
 dialog input, dialog select { width: 100%; }
 .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 17px; }
 #discord-portal { display: inline-block; margin-top: 8px; color: var(--accent); }
-#discord-toggle { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
-#discord-enabled { width: auto; margin: 0; accent-color: var(--accent); }
+#discord-toggle, #holiday-toggle { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
+#discord-enabled, #holiday-enabled { width: auto; margin: 0; accent-color: var(--accent); }
+#holiday-enabled { appearance: none; display: grid; align-items: center; width: 31px; height: 17px; padding: 2px; border-radius: 99px; cursor: pointer; }
+#holiday-enabled::before { content: ''; width: 11px; height: 11px; border-radius: 50%; background: var(--muted); }
+#holiday-enabled:checked { background: var(--accent); border-color: var(--accent); }
+#holiday-enabled:checked::before { transform: translateX(14px); background: var(--accent-ink); }
+.settings-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-top: 16px; border-top: 1px solid var(--border); padding-top: 11px; color: var(--muted); }
+.settings-footer small { font-size: 11px; }
 #discord-message, #playlist-message { color: var(--muted); }
 #more-soundcloud-playlists { margin-top: 8px; }
 .track-menu { position: fixed; z-index: 3; width: min(230px, calc((100vw - 16px) / 2)); max-height: calc(100vh - 16px); overflow: auto; padding: 4px; background: #222225; border: 1px solid #3d3d43; border-radius: 9px; box-shadow: 0 8px 22px #0008; }

@@ -13,6 +13,7 @@
   <script defer src="/overview.js"></script>
   <script defer src="/playlist-library.js"></script>
   <script defer src="/player.js"></script>
+  <script defer src="/settings.js"></script>
 </head>
 <body>
   <div class="shell">
@@ -173,9 +174,11 @@
     <button id="menu-queue" type="button" role="menuitem" tabindex="-1">Добавить в очередь</button>
   </div>
   <div id="track-playlists" class="track-menu" role="menu" aria-label="Мои плейлисты SoundCloud" hidden></div>
+  <div id="holiday-snow" aria-hidden="true" hidden></div>
   <dialog id="discord-dialog" aria-labelledby="discord-heading">
     <form method="dialog">
       <h2 id="discord-heading">Настройки</h2>
+      <label id="holiday-toggle"><input id="holiday-enabled" type="checkbox" role="switch"> Новогодняя тема</label>
       <label for="discord-id" id="discord-id-label">Application ID</label>
       <input id="discord-id" inputmode="numeric" maxlength="20" autocomplete="off">
       <a id="discord-portal" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">Портал разработчика Discord</a>
@@ -184,6 +187,10 @@
       <div class="dialog-actions">
         <button id="discord-cancel" class="secondary" type="button">Отмена</button>
         <button class="accent" type="submit">Сохранить</button>
+      </div>
+      <div class="settings-footer">
+        <small lang="en">created by chhoko</small>
+        <small id="app-version" aria-label="Версия __SOUNDWAVE_VERSION__">v__SOUNDWAVE_VERSION__</small>
       </div>
     </form>
   </dialog>
