@@ -22,6 +22,7 @@ pub(super) enum Authorization {
     Hosted {
         url: Url,
         public_id: Option<&'static str>,
+        session_origin: Option<&'static str>,
     },
 }
 
@@ -44,11 +45,36 @@ impl Authorization {
         let Some(value) = override_url.as_deref().or(compiled_url) else {
             return Ok(None);
         };
+        Self::hosted_config(
+            value,
+            compiled_url,
+            option_env!("SOUNDWAVE_AUTH_CLIENT_ID"),
+            option_env!("SOUNDWAVE_AUTH_SESSION_URL"),
+        )
+        .map(Some)
+    }
+
+    fn hosted_config(
+        value: &str,
+        compiled_url: Option<&str>,
+        compiled_id: Option<&'static str>,
+        previous: Option<&'static str>,
+    ) -> io::Result<Self> {
         let url = parse_broker_url(value)?;
         let compiled_origin = compiled_url.and_then(|value| parse_broker_url(value).ok());
-        let public_id = option_env!("SOUNDWAVE_AUTH_CLIENT_ID")
-            .filter(|id| compiled_origin.as_ref() == Some(&url) && valid_client_id(id));
-        Ok(Some(Self::Hosted { url, public_id }))
+        let public_id =
+            compiled_id.filter(|id| compiled_origin.as_ref() == Some(&url) && valid_client_id(id));
+        // A broker migration for the same OAuth app can keep the original
+        // DPAPI session key. A runtime URL override must never inherit it.
+        // Only `url` is used for network requests, including token refresh.
+        let session_origin = previous.filter(|old| {
+            public_id.is_some() && parse_broker_url(old).is_ok_and(|base| base.as_str() == *old)
+        });
+        Ok(Self::Hosted {
+            url,
+            public_id,
+            session_origin,
+        })
     }
 
     pub(super) fn hosted(&self) -> bool {
@@ -67,7 +93,11 @@ impl Authorization {
     pub(super) fn session_key(&self) -> &str {
         match self {
             Self::Local { credentials, .. } => &credentials.client_id,
-            Self::Hosted { url, .. } => url.as_str(),
+            Self::Hosted {
+                url,
+                session_origin,
+                ..
+            } => session_origin.unwrap_or(url.as_str()),
         }
     }
 
@@ -280,8 +310,82 @@ mod tests {
         let auth = Authorization::Hosted {
             url: parse_broker_url("https://offline.invalid/").unwrap(),
             public_id: Some("example-id"),
+            session_origin: None,
         };
         assert_eq!(auth.client_id().unwrap(), "example-id");
+    }
+
+    #[test]
+    fn migration_keeps_the_storage_key_but_only_contacts_the_new_broker() {
+        let old = "https://previous.invalid/";
+        let new = "https://next.invalid/";
+        let auth = Authorization::hosted_config(new, Some(new), Some("app"), Some(old)).unwrap();
+        assert_eq!(auth.session_key(), old);
+        assert_eq!(auth.client_id().unwrap(), "app");
+        let Authorization::Hosted { url, .. } = auth else {
+            panic!("expected hosted authentication");
+        };
+        assert_eq!(
+            endpoint(&url, "v1/refresh").as_str(),
+            "https://next.invalid/v1/refresh"
+        );
+    }
+
+    #[test]
+    fn runtime_overrides_and_unverified_builds_cannot_reuse_a_migrated_session() {
+        let old = "https://previous.invalid/";
+        let new = "https://next.invalid/";
+        for (value, built_in, id, key) in [
+            ("https://other.invalid/", Some(new), Some("app"), old),
+            ("https://next.invalid/other/", Some(new), Some("app"), old),
+            (new, None, Some("app"), old),
+            (new, Some(new), None, old),
+            (new, Some(new), Some(""), old),
+            (new, Some(new), Some("app"), "http://insecure.invalid/"),
+        ] {
+            let auth = Authorization::hosted_config(value, built_in, id, Some(key)).unwrap();
+            assert_eq!(auth.session_key(), value);
+        }
+    }
+
+    #[test]
+    fn encrypted_session_survives_broker_migration_and_rollback() {
+        use crate::account::Session;
+        let old = "https://previous.invalid/";
+        let new = "https://next.invalid/";
+        let migrated =
+            Authorization::hosted_config(new, Some(new), Some("app"), Some(old)).unwrap();
+        let other = Authorization::hosted_config(
+            "https://other.invalid/",
+            Some(new),
+            Some("app"),
+            Some(old),
+        )
+        .unwrap();
+        let file = std::env::temp_dir().join(format!(
+            "soundwave-auth-test-{:016x}.dat",
+            getrandom::u64().unwrap()
+        ));
+        let save = |origin: &str, value: &str| {
+            Session::new(
+                origin,
+                Token {
+                    access_token: Zeroizing::new(value.to_owned()),
+                    expires_in: 3600,
+                    refresh_token: None,
+                },
+            )
+            .save(&file)
+            .unwrap();
+        };
+        save(old, "before");
+        assert!(Session::load(&file, other.session_key()).is_none());
+        let state = Session::load(&file, migrated.session_key()).unwrap();
+        assert_eq!(state.token.access_token.as_str(), "before");
+        save(migrated.session_key(), "after");
+        let restored = Session::load(&file, old).unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(restored.token.access_token.as_str(), "after");
     }
 
     #[test]

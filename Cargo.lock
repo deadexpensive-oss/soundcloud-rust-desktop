@@ -1914,12 +1914,13 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "soundwave"
-version = "0.12.9"
+version = "0.12.10"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",
  "getrandom 0.3.4",
  "hyper-util",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

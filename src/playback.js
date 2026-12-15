@@ -111,6 +111,70 @@ function showSliderLevel(input, value, maximum) {
   input.parentElement.style.setProperty('--slider-level', String(level));
 }
 
+function setupVolume() {
+  const slider = $('#volume');
+  const mute = $('#mute');
+  const readout = $('#volume-value');
+  const volumeKey = 'soundcloud-volume';
+  const restoreKey = 'soundwave-volume-before-mute';
+  let lastAudible = slider.valueAsNumber;
+  try {
+    const saved = Number(localStorage.getItem(volumeKey) ?? NaN);
+    if (Number.isInteger(saved) && saved >= 0 && saved <= 100) slider.valueAsNumber = saved;
+    const restore = slider.valueAsNumber || Number(localStorage.getItem(restoreKey));
+    if (Number.isInteger(restore) && restore > 0 && restore <= 100) lastAudible = restore;
+  } catch {
+    // Keep the controls usable when storage is disabled.
+  }
+
+  function applyVolume() {
+    const percent = slider.valueAsNumber;
+    const muted = percent === 0;
+    audio.volume = percent / 100;
+    showSliderLevel(slider, percent, 100);
+    readout.textContent = percent + '%';
+    slider.setAttribute('aria-valuetext', readout.textContent);
+    mute.setAttribute('aria-pressed', String(muted));
+    mute.title = muted ? 'Включить звук (' + lastAudible + '%)' : 'Отключить звук';
+    mute.classList.toggle('low', percent <= 50);
+  }
+
+  function saveVolume() {
+    if (slider.valueAsNumber > 0) lastAudible = slider.valueAsNumber;
+    try {
+      localStorage.setItem(volumeKey, slider.value);
+      if (!slider.valueAsNumber) localStorage.setItem(restoreKey, String(lastAudible));
+    } catch {}
+  }
+
+  function setVolume(percent) {
+    if (percent === slider.valueAsNumber) return;
+    slider.valueAsNumber = percent;
+    applyVolume();
+    saveVolume();
+  }
+
+  applyVolume();
+  slider.oninput = applyVolume;
+  slider.onchange = saveVolume;
+  mute.onclick = () => setVolume(slider.valueAsNumber ? 0 : lastAudible);
+
+  let wheelDelta = 0;
+  let wheelTime = 0;
+  $('.volume').addEventListener('wheel', event => {
+    if (event.ctrlKey || event.metaKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+    event.preventDefault();
+    // Accumulate small touchpad movements, but cap a large wheel tick at one step.
+    if (event.timeStamp - wheelTime > 200 || wheelDelta * event.deltaY < 0) wheelDelta = 0;
+    wheelTime = event.timeStamp;
+    wheelDelta += event.deltaY;
+    if (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL && Math.abs(wheelDelta) < 40) return;
+    const step = Math.sign(wheelDelta);
+    wheelDelta = 0;
+    setVolume(Math.min(100, Math.max(0, slider.valueAsNumber - step)));
+  }, { passive: false });
+}
+
 function playbackPosition() {
   const duration = Number.isFinite(audio.duration) && audio.duration > 0
     ? audio.duration
@@ -402,23 +466,14 @@ async function playAt(index, { resume = 0, retries = 0, failures = 0, skippedSta
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  const volume = $('#volume');
+  setupVolume();
   try {
-    const saved = localStorage.getItem('soundcloud-volume');
-    if (saved !== null && Number.isFinite(Number(saved))) volume.value = saved;
     const modes = JSON.parse(localStorage.getItem(playbackModesKey) || 'null');
     playback.shuffle = modes?.shuffle === true;
     if (repeatModes.includes(modes?.repeat)) playback.repeat = modes.repeat;
   } catch {
-    // Playback still works with the default volume.
+    // Keep the default playback modes.
   }
-  audio.volume = Number(volume.value) / 100;
-  showSliderLevel(volume, audio.volume, 1);
-  volume.oninput = () => {
-    audio.volume = Number(volume.value) / 100;
-    showSliderLevel(volume, audio.volume, 1);
-    try { localStorage.setItem('soundcloud-volume', volume.value); } catch {}
-  };
   $('#seek').oninput = event => {
     if (playback.ready && Number.isFinite(audio.duration)) {
       audio.currentTime = Number(event.target.value);

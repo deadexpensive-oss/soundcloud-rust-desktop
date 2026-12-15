@@ -1,6 +1,6 @@
 const tokenUrl = 'https://secure.soundcloud.com/oauth/token';
 const redirectUri = 'http://127.0.0.1:8765/callback';
-const maxBodyBytes = 8192;
+export const maxBodyBytes = 8192;
 const verifierPattern = /^[A-Za-z0-9._~-]{43,128}$/;
 
 function respond(body, status = 200) {

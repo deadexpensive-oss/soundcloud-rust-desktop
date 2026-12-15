@@ -4,6 +4,9 @@
 .dev.vars
 .dev.vars.*
 /auth-server/.wrangler/
+/auth-server/gateway.json
+/auth-server/function.zip
+/auth-server/.deploy/
 account.dat
 account.lock
 account.*.tmp

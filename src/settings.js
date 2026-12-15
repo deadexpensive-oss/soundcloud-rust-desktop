@@ -44,7 +44,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function updateSnowVisibility() {
-    snow.hidden = document.hidden || !document.body.classList.contains('holiday-theme');
+    snow.hidden = document.hidden || $('#update-dialog').open || !document.body.classList.contains('holiday-theme');
     if (snow.hidden || reducedMotion.matches) {
       clearInterval(snowTimer);
       snowTimer = undefined;
@@ -68,6 +68,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   applyTheme(holidayEnabled);
   document.addEventListener('visibilitychange', updateSnowVisibility);
+  $('#update-dialog').addEventListener('toggle', updateSnowVisibility);
   reducedMotion.addEventListener('change', updateSnowVisibility);
   window.addEventListener('resize', () => {
     fallDistance = window.innerHeight + 36;

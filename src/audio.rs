@@ -1,3 +1,4 @@
+use crate::desktop::AppEvent;
 use serde::Deserialize;
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -16,6 +17,16 @@ use windows::{
 use wry::WebView;
 
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
+
+// The UI reports a slider position in 0..=1. MediaPlayer expects linear gain.
+// Space the audible steps evenly in dB (0.6 dB per percent) and reserve zero for silence.
+fn volume_gain(level: f64) -> f64 {
+    if !level.is_finite() || level <= 0.0 {
+        return 0.0;
+    }
+    let db = (level.min(1.0) - 1.0) * 60.0;
+    10.0_f64.powf(db / 20.0)
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -67,14 +78,14 @@ pub(crate) enum Notice {
 }
 
 pub(crate) struct Output {
-    proxy: EventLoopProxy<Event>,
+    proxy: EventLoopProxy<AppEvent>,
     track: Option<Track>,
     previous: bool,
     next: bool,
 }
 
 impl Output {
-    pub(crate) fn new(proxy: EventLoopProxy<Event>) -> Self {
+    pub(crate) fn new(proxy: EventLoopProxy<AppEvent>) -> Self {
         Self {
             proxy,
             track: None,
@@ -176,7 +187,7 @@ impl Output {
                 }
             }
             Command::Seek { position, .. } => track.seek(position),
-            Command::Volume { volume, .. } => track.player.SetVolume(volume.clamp(0.0, 1.0)),
+            Command::Volume { volume, .. } => track.player.SetVolume(volume_gain(volume)),
             _ => return,
         };
         if result.is_err() {
@@ -207,7 +218,7 @@ struct Track {
 
 impl Track {
     fn open(
-        proxy: &EventLoopProxy<Event>,
+        proxy: &EventLoopProxy<AppEvent>,
         id: u32,
         url: &str,
         position: f64,
@@ -218,7 +229,7 @@ impl Track {
         let player = MediaPlayer::new()?;
         let setup: Result<Self> = (|| {
             player.SetAutoPlay(false)?;
-            player.SetVolume(volume.clamp(0.0, 1.0))?;
+            player.SetVolume(volume_gain(volume))?;
             let session = player.PlaybackSession()?;
             player.MediaOpened(&signal(proxy, id, Notice::Opened))?;
             player.MediaFailed(&signal(proxy, id, Notice::Failed))?;
@@ -339,20 +350,20 @@ impl Drop for Track {
 }
 
 fn signal<S: RuntimeType + 'static, A: RuntimeType + 'static>(
-    proxy: &EventLoopProxy<Event>,
+    proxy: &EventLoopProxy<AppEvent>,
     id: u32,
     notice: Notice,
 ) -> TypedEventHandler<S, A> {
     let proxy = proxy.clone();
     TypedEventHandler::new(move |_, _| {
-        let _ = proxy.send_event(Event::Media { id, notice });
+        let _ = proxy.send_event(AppEvent::Audio(Event::Media { id, notice }));
         Ok(())
     })
 }
 
 fn transport_controls(
     player: &MediaPlayer,
-    proxy: &EventLoopProxy<Event>,
+    proxy: &EventLoopProxy<AppEvent>,
     id: u32,
     title: &str,
     artist: &str,
@@ -383,7 +394,7 @@ fn transport_controls(
                     MediaButton::Previous => "previous",
                     _ => return Ok(()),
                 };
-                let _ = proxy.send_event(Event::Key { id, key });
+                let _ = proxy.send_event(AppEvent::Audio(Event::Key { id, key }));
                 Ok(())
             },
         ),
@@ -397,4 +408,30 @@ fn transport_controls(
 
 fn publish(webview: &WebView, message: serde_json::Value) {
     let _ = webview.evaluate_script(&format!("window.soundwaveAudio?.receive({message})"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::volume_gain;
+
+    #[test]
+    fn volume_reserves_zero_for_silence_and_never_boosts() {
+        assert_eq!(volume_gain(-1.0), 0.0);
+        assert_eq!(volume_gain(f64::NAN), 0.0);
+        assert_eq!(volume_gain(0.0), 0.0);
+        assert_eq!(volume_gain(1.0), 1.0);
+        assert_eq!(volume_gain(1.5), 1.0);
+    }
+
+    #[test]
+    fn volume_steps_are_even_in_decibels() {
+        let mut previous = 0.0;
+        for percent in 1..=100 {
+            let gain = volume_gain(f64::from(percent) / 100.0);
+            assert!(gain > previous && gain <= 1.0);
+            let expected_db = f64::from(percent - 100) * 0.6;
+            assert!((20.0 * gain.log10() - expected_db).abs() < 1e-10);
+            previous = gain;
+        }
+    }
 }

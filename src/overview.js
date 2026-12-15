@@ -214,7 +214,7 @@ function animateHalftone() {
     if (reduce.matches) {
       time = 0;
       draw();
-    } else if (visible && !document.hidden) {
+    } else if (visible && !document.hidden && !$('#update-dialog').open) {
       timer = setInterval(() => {
         time += 0.11;
         draw();
@@ -243,6 +243,7 @@ function animateHalftone() {
     syncMotion();
   }).observe(canvas);
   document.addEventListener('visibilitychange', syncMotion);
+  $('#update-dialog').addEventListener('toggle', syncMotion);
   reduce.addEventListener('change', syncMotion);
 }
 

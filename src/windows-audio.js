@@ -4,7 +4,8 @@
 class WindowsAudio extends EventTarget {
   #id = 0;
   #position = 0;
-  #volume = 1;
+  // Slider position, converted to linear gain by the native player.
+  #volume = 0;
 
   duration = NaN;
   paused = true;

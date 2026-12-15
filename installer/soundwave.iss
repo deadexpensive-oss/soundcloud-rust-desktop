@@ -1,9 +1,9 @@
-#define AppVersion "0.12.9"
+#define AppVersion "0.12.10"
 #define ProjectUrl "https://github.com/deadexpensive-oss/soundcloud-rust-desktop"
 #define PayloadName "soundwave-" + AppVersion + "-Windows-x64.zip"
 #define PayloadUrl ProjectUrl + "/releases/download/v" + AppVersion + "/" + PayloadName
-#define PayloadSha256 "78fb7649f394d0ecf301269aa3eafd389cc3edd018fd94b22577cb5fc3314a5a"
-#define PayloadExtractedSize "3073658"
+#define PayloadSha256 "d79f7b95bcb7b876ef247d1fd86b4c749f001cea7ab73480e190b29b4bccd6e2"
+#define PayloadExtractedSize "3243705"
 
 [Setup]
 AppId={{BA32C3C4-1253-4930-B712-A4A5E204724C}
@@ -20,6 +20,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\src\assets\soundwave.ico
 UninstallDisplayIcon={app}\soundwave.exe
+Uninstallable=KeepUninstaller
 OutputDir=..\target\installer
 OutputBaseFilename=soundwave-{#AppVersion}-Setup-x64
 ArchiveExtraction=full
@@ -34,12 +35,40 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#PayloadUrl}"; DestDir: "{app}"; DestName: "{#PayloadName}"; \
     ExternalSize: {#PayloadExtractedSize}; Hash: "{#PayloadSha256}"; \
-    Flags: external download extractarchive ignoreversion
+    Check: not IsPlayerUpdate; Flags: external download extractarchive ignoreversion
+; The player already downloaded this ZIP from the same GitHub release. Check it again
+; against the digest compiled into this installer before installing any files.
+Source: "{src}\{#PayloadName}"; DestDir: "{app}"; \
+    ExternalSize: {#PayloadExtractedSize}; Hash: "{#PayloadSha256}"; \
+    Check: IsPlayerUpdate; Flags: external extractarchive ignoreversion
 
 [Icons]
-Name: "{userprograms}\soundwave"; Filename: "{app}\soundwave.exe"; WorkingDir: "{app}"
-Name: "{userdesktop}\soundwave"; Filename: "{app}\soundwave.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userprograms}\soundwave"; Filename: "{app}\soundwave.exe"; WorkingDir: "{app}"; Check: not IsPlayerUpdate
+Name: "{userdesktop}\soundwave"; Filename: "{app}\soundwave.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: not IsPlayerUpdate
 
 [Run]
 Filename: "{app}\soundwave.exe"; Description: "{cm:LaunchProgram,soundwave}"; \
     WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\soundwave.exe"; WorkingDir: "{app}"; Check: IsPlayerUpdate; Flags: nowait
+
+[Code]
+function IsPlayerUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:SOUNDWAVEUPDATE|0}') = '1');
+end;
+
+function KeepUninstaller: Boolean;
+var
+  InstalledDir: String;
+begin
+  Result := True;
+  if IsPlayerUpdate then
+  begin
+    { Updating a ZIP copy must not register an installation or move an existing one. }
+    Result := RegQueryStringValue(HKCU,
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{BA32C3C4-1253-4930-B712-A4A5E204724C}_is1',
+      'Inno Setup: App Path', InstalledDir) and
+      (CompareText(RemoveBackslashUnlessRoot(InstalledDir),
+        RemoveBackslashUnlessRoot(ExpandConstant('{param:DIR|}'))) = 0);
+  end;
+end;

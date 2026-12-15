@@ -13,6 +13,8 @@ mod catalog;
 mod desktop;
 #[cfg(windows)]
 mod discord;
+#[cfg(windows)]
+mod update;
 
 #[cfg(windows)]
 fn main() {

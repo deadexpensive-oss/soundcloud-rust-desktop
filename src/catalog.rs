@@ -85,7 +85,7 @@ fn proxy_for(target: &str, system_proxy: &Matcher) -> Option<ureq::Proxy> {
     })
 }
 
-fn agent_for(target: &str, system_proxy: &Matcher) -> ureq::Agent {
+pub(crate) fn agent_for(target: &str, system_proxy: &Matcher) -> ureq::Agent {
     new_agent(proxy_for(target, system_proxy))
 }
 

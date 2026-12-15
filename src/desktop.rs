@@ -1,4 +1,4 @@
-use crate::{audio, catalog::Catalog, discord::Presence};
+use crate::{audio, catalog::Catalog, discord::Presence, update};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use std::{error::Error, ffi::c_void, io, path::PathBuf};
 use tao::{
@@ -10,6 +10,11 @@ use tao::{
 };
 use wry::http::{HeaderMap, Method, Response};
 use wry::{NewWindowResponse, WebContext, WebViewBuilder};
+
+pub(crate) enum AppEvent {
+    Audio(audio::Event),
+    Update(update::Event),
+}
 
 const HOME: &str = "http://player.localhost/";
 const API_HELP: &str =
@@ -55,7 +60,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let page = include_str!("player.html")
         .replace("__PLAYER_REQUEST_TOKEN__", &request_token)
         .replace("__SOUNDWAVE_VERSION__", env!("CARGO_PKG_VERSION"));
-    let event_loop = EventLoopBuilder::<audio::Event>::with_user_event().build();
+    let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
 
     let window = WindowBuilder::new()
         .with_title("soundwave")
@@ -70,12 +75,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let presence_protocol = presence.clone();
     let proxy = event_loop.create_proxy();
     let mut audio = audio::Output::new(proxy.clone());
+    let mut updater = update::Updater::new(profile.clone(), proxy.clone());
+    let update_token = request_token.clone();
     let mut context = WebContext::new(Some(profile.join("WebView2")));
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_ipc_handler(move |request| {
             if request.uri() == HOME && request.body().len() <= 16_384 {
                 if let Ok(command) = serde_json::from_str(request.body()) {
-                    let _ = proxy.send_event(audio::Event::Command(command));
+                    let _ = proxy.send_event(AppEvent::Audio(audio::Event::Command(command)));
+                } else if let Some(event) = update::parse(request.body(), &update_token) {
+                    let _ = proxy.send_event(AppEvent::Update(event));
                 }
             }
         })
@@ -121,6 +130,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 "/settings.js" => (
                     "text/javascript; charset=utf-8",
                     include_bytes!("settings.js").as_slice(),
+                ),
+                "/updates.js" => (
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("updates.js").as_slice(),
                 ),
                 "/wave.js" => (
                     "text/javascript; charset=utf-8",
@@ -178,20 +191,25 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     event_loop.run(move |event, _, flow| {
         let _keep_alive = (&webview, &window, &context);
         *flow = ControlFlow::Wait;
-        match event {
-            Event::UserEvent(event) => audio.handle(event, &webview),
+        let close = match event {
+            Event::UserEvent(AppEvent::Audio(event)) => {
+                audio.handle(event, &webview);
+                false
+            }
+            Event::UserEvent(AppEvent::Update(event)) => updater.handle(event, &webview),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } => {
-                presence.close();
-                if let Some(worker) = presence_worker.take() {
-                    let _ = worker.join();
-                }
-                *flow = ControlFlow::Exit;
-                return;
+            } => true,
+            _ => false,
+        };
+        if close {
+            presence.close();
+            if let Some(worker) = presence_worker.take() {
+                let _ = worker.join();
             }
-            _ => {}
+            *flow = ControlFlow::Exit;
+            return;
         }
         if let Some(next) = audio.update(&webview) {
             *flow = ControlFlow::WaitUntil(next);
