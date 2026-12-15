@@ -8,6 +8,7 @@ use std::{
 use hyper_util::client::proxy::matcher::Matcher;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use ureq::http::Method;
 use url::Url;
 use wry::{http::Request, RequestAsyncResponder};
 
@@ -17,8 +18,10 @@ use crate::{
 };
 
 mod authorization;
+mod network;
 mod playback;
-pub(crate) use playback::is_media as is_soundcloud_media;
+pub(crate) use network::MediaRoute;
+pub(crate) use playback::{is_media as is_soundcloud_media, is_media_resource};
 mod playlists;
 use authorization::{broker_error_message, Authorization};
 use playback::StreamRequest;
@@ -28,6 +31,7 @@ const API: &str = "https://api.soundcloud.com";
 
 pub struct Catalog {
     jobs: Option<SyncSender<Job>>,
+    network: network::Settings,
 }
 
 struct Job {
@@ -67,7 +71,7 @@ struct NextPage {
 }
 
 struct Api {
-    catalog_agent: ureq::Agent,
+    transport: network::Transport,
     auth: Authorization,
     path: PathBuf,
     account: Option<Session>,
@@ -90,24 +94,31 @@ pub(crate) fn agent_for(target: &str, system_proxy: &Matcher) -> ureq::Agent {
 }
 
 fn new_agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
-    ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .proxy(proxy)
-            .timeout_global(Some(Duration::from_secs(12)))
-            .max_redirects(0)
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .provider(ureq::tls::TlsProvider::NativeTls)
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build(),
-    )
+    ureq::Agent::new_with_config(request_config(proxy))
+}
+
+fn request_config(proxy: Option<ureq::Proxy>) -> ureq::config::Config {
+    ureq::Agent::config_builder()
+        .proxy(proxy)
+        .timeout_global(Some(Duration::from_secs(12)))
+        .max_redirects(0)
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
 }
 
 impl Catalog {
+    pub(crate) fn media_route(&self) -> MediaRoute {
+        self.network.media_route()
+    }
+
     pub fn open(directory: PathBuf) -> io::Result<Self> {
         let proxy = Matcher::from_system();
+        let network = network::Settings::open(&directory);
         let jobs = if let Some(auth) = Authorization::load(&directory, &proxy)? {
             fs::create_dir_all(&directory)?;
             let session_lock = fs::OpenOptions::new()
@@ -120,6 +131,7 @@ impl Catalog {
                 io::Error::other(format!("Этот профиль SoundCloud уже открыт. {error}"))
             })?;
             let (send, receive) = mpsc::sync_channel::<Job>(3);
+            let transport = network.transport(&proxy);
             std::thread::Builder::new()
                 .name("soundcloud-api".into())
                 .spawn(move || {
@@ -127,7 +139,7 @@ impl Catalog {
                     let path = directory.join("account.dat");
                     let account = Session::load(&path, auth.session_key());
                     let mut api = Api {
-                        catalog_agent: agent_for(API, &proxy),
+                        transport,
                         auth,
                         path,
                         account,
@@ -156,10 +168,18 @@ impl Catalog {
         } else {
             None
         };
-        Ok(Self { jobs })
+        Ok(Self { jobs, network })
     }
 
     pub fn handle(&self, request: &Request<Vec<u8>>, responder: RequestAsyncResponder) {
+        if let Some(path) = request.uri().path().strip_prefix("/artwork/") {
+            self.network.artwork(path, responder);
+            return;
+        }
+        if matches!(request.uri().path(), "/api/network" | "/api/network/check") {
+            self.network.handle(request, responder);
+            return;
+        }
         let Some(jobs) = &self.jobs else {
             if request.uri().path() == "/api/status" {
                 reply(
@@ -196,10 +216,7 @@ impl Catalog {
 impl Api {
     fn update_network(&mut self) {
         let system_proxy = Matcher::from_system();
-        let proxy = proxy_for(API, &system_proxy);
-        if self.catalog_agent.config().proxy() != proxy.as_ref() {
-            self.catalog_agent = new_agent(proxy);
-        }
+        self.transport.refresh(&system_proxy);
         self.auth.update_local_proxy(&system_proxy);
     }
 
@@ -265,17 +282,8 @@ impl Api {
                 }
                 let result = self.authenticated(|api, header| {
                     let url = format!("{API}/likes/tracks/soundcloud:tracks:{id}");
-                    let response = if liked {
-                        api.catalog_agent
-                            .post(&url)
-                            .header("Authorization", header)
-                            .send_empty()
-                    } else {
-                        api.catalog_agent
-                            .delete(&url)
-                            .header("Authorization", header)
-                            .call()
-                    }?;
+                    let method = if liked { Method::POST } else { Method::DELETE };
+                    let response = api.transport.request(method, &url, header, None)?;
                     if response.status().is_success() {
                         Ok(())
                     } else {
@@ -449,7 +457,7 @@ impl Api {
             result => result?,
         };
         if matches!(kind, Resource::Profile) {
-            return Ok(json!({ "username": result.get("username") }));
+            return Ok(player_profile(&result));
         }
         if matches!(kind, Resource::LikeStates) {
             let tracks = if result.get("urn").is_some() {
@@ -527,11 +535,8 @@ impl Api {
     }
 
     fn get_json(&self, url: &Url, header: &str) -> Result<Value, ureq::Error> {
-        self.catalog_agent
-            .get(url.as_str())
-            .header("Accept", "application/json")
-            .header("Authorization", header)
-            .call()?
+        self.transport
+            .request(Method::GET, url.as_str(), header, None)?
             .body_mut()
             .with_config()
             .limit(8 * 1024 * 1024)
@@ -614,13 +619,13 @@ impl Api {
         };
         self.update_network();
         let revoked = self
-            .catalog_agent
-            .post(format!("{API}/disconnect"))
-            .header(
-                "Authorization",
-                format!("OAuth {}", session.token.access_token.as_str()),
+            .transport
+            .request(
+                Method::POST,
+                &format!("{API}/disconnect"),
+                &format!("OAuth {}", session.token.access_token.as_str()),
+                None,
             )
-            .send_empty()
             .is_ok_and(|response| response.status().is_success());
         reply(
             responder,
@@ -692,6 +697,34 @@ fn playlist(value: &Value) -> Option<Value> {
         "date": item.get("liked_at").and_then(Value::as_str)
             .or_else(|| item.get("created_at").and_then(Value::as_str)),
     }))
+}
+
+// Only pass the public display fields to the player. A private profile response
+// also contains fields that should never reach the WebView.
+fn player_profile(user: &Value) -> Value {
+    let avatar = user
+        .get("avatar_url")
+        .and_then(Value::as_str)
+        .and_then(|raw| Url::parse(raw).ok())
+        .filter(|url| {
+            url.scheme() == "https"
+                && url
+                    .host_str()
+                    .is_some_and(|host| host.ends_with(".sndcdn.com"))
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && !url.path().ends_with("/default_avatar_large.png")
+        })
+        .map(|mut url| {
+            url.set_query(None);
+            url.set_fragment(None);
+            url.to_string()
+        });
+    json!({
+        "username": user.get("username").and_then(Value::as_str),
+        "avatar_url": avatar,
+    })
 }
 
 fn artwork_url(value: &Value) -> Option<&str> {
@@ -917,6 +950,11 @@ fn next_page(original: &Url, href: &str) -> Option<NextPage> {
 }
 
 fn describe_error(error: &ureq::Error) -> (u16, &'static str) {
+    if let ureq::Error::Other(inner) = error {
+        if let Some(issue) = inner.downcast_ref::<network::Issue>() {
+            return issue.describe();
+        }
+    }
     match error {
         ureq::Error::StatusCode(401) => (
             401,
@@ -958,4 +996,44 @@ fn reply(responder: RequestAsyncResponder, status: u16, body: Value) {
         "application/json",
         body.to_string().into_bytes(),
     ));
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn only_display_name_and_public_avatar_reach_the_player() {
+        let user = json!({
+            "username": "Луна",
+            "avatar_url": "https://i1.sndcdn.com/avatars-abc-large.jpg?size=98#preview",
+            "email": "unused@example.invalid",
+            "id": 42,
+        });
+        assert_eq!(
+            player_profile(&user),
+            json!({"username": "Луна", "avatar_url": "https://i1.sndcdn.com/avatars-abc-large.jpg"})
+        );
+    }
+
+    #[test]
+    fn absent_or_unsuitable_avatars_leave_the_name_available() {
+        for raw in [
+            "",
+            "http://i1.sndcdn.com/avatar.jpg",
+            "https://i1.sndcdn.com.example.com/avatar.jpg",
+            "https://i1.sndcdn.com:82/avatar.jpg",
+            "https://name@i1.sndcdn.com/avatars.jpg",
+            "https://a1.sndcdn.com/images/default_avatar_large.png",
+        ] {
+            assert_eq!(
+                player_profile(&json!({"username":"sun", "avatar_url":raw})),
+                json!({"username": "sun", "avatar_url": null})
+            );
+        }
+        assert_eq!(
+            player_profile(&json!({"username":"sun"})),
+            json!({"username":"sun","avatar_url":null})
+        );
+    }
 }

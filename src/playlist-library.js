@@ -48,7 +48,7 @@ async function readPlaylistGrid(signal, append) {
   const sections = scope === 'own' ? playlistSources.slice(0, 1)
     : scope === 'saved' ? playlistSources.slice(1) : playlistSources;
   const pages = sections.map(section => {
-    if (!playlistPages.has(section)) playlistPages.set(section, { section, lists: [], next: undefined, failed: false });
+    if (!playlistPages.has(section)) playlistPages.set(section, { section, lists: [], seen: new Set(), next: undefined, failed: false });
     return playlistPages.get(section);
   });
   const pending = pages.filter(page => page.next !== null && (append || page.next === undefined || page.failed));
@@ -65,23 +65,25 @@ async function readPlaylistGrid(signal, append) {
     }
     const { playlists, next } = result.value;
     page.lists.push(...playlists.map(playlist => ({ ...playlist, section: page.section })));
-    const repeated = next?.key === page.next?.key && next?.value === page.next?.value;
-    page.next = playlists.length && !repeated ? next ?? null : null;
+    page.next = nextCursor(next, page.seen);
   }
   const lists = new Map();
+  const previous = append ? account.playlists : [];
+  const displayed = new Set(previous.map(list => list.urn));
   for (const page of pages) {
     for (const list of page.lists) {
-      if (!lists.has(list.urn)) lists.set(list.urn, list);
+      if (!displayed.has(list.urn) && !lists.has(list.urn)) lists.set(list.urn, list);
     }
   }
   return {
-    playlists: [...lists.values()].sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0)),
+    // Newer items from another source must not shift cards the listener is looking at.
+    playlists: previous.concat([...lists.values()].sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0))),
     next: pages.some(page => page.next !== null),
     error,
   };
 }
 
-function renderAccountPlaylistGrid() {
+function renderAccountPlaylistGrid(append = false) {
   const panel = $('#playlist-library');
   panel.hidden = !playlistGridOpen();
   if (panel.hidden) {
@@ -92,8 +94,14 @@ function renderAccountPlaylistGrid() {
   const matching = account.playlists.filter(list =>
     !query || (list.title + ' ' + (list.artist || '')).toLocaleLowerCase().includes(query));
   const shelf = $('#account-playlists');
-  shelf.replaceChildren(...matching.map(list => playlistTile(list, { square: true })));
-  observePlaylistCovers(shelf);
+  if (!append) shelf.replaceChildren();
+  const cards = matching.slice(shelf.childElementCount).map(list => playlistTile(list, { square: true }));
+  shelf.append(...cards);
+  if (!append || shelf !== observedPlaylistShelf) observePlaylistCovers(shelf);
+  else for (const row of cards) {
+    const card = row.querySelector('[data-needs-cover]');
+    if (card) playlistCoverObserver.observe(card);
+  }
   const status = $('#playlist-filter-status');
   status.hidden = !query || Boolean(matching.length) || !account.playlists.length;
   status.textContent = account.next ? 'В загруженных плейлистах совпадений пока нет.' : 'Совпадений нет.';
@@ -101,7 +109,7 @@ function renderAccountPlaylistGrid() {
 
 async function loadPlaylistCover() {
   if (activeCoverRequest || !observedPlaylistShelf || !account.connected) return;
-  if (view.name === 'discover' ? view.loading || overview?.loading : !playlistGridOpen() || account.busy) return;
+  if (view.loading || (view.name === 'discover' ? overview?.loading : !playlistGridOpen() || account.busy)) return;
   const signal = view.task?.signal;
   if (!signal || signal.aborted) return;
   const card = [...visibleCoverCards].find(item => item.isConnected && !playlistCovers.has(item.dataset.urn));
@@ -126,6 +134,6 @@ async function loadPlaylistCover() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  $('#playlist-filter').oninput = renderAccountPlaylistGrid;
+  $('#playlist-filter').oninput = () => renderAccountPlaylistGrid();
   $('#playlist-scope').onchange = () => loadAccountSection(playlistGridSection);
 });

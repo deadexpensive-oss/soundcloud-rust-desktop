@@ -4,8 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="soundwave-token" content="__PLAYER_REQUEST_TOKEN__">
+  <meta name="soundwave-artwork" content="__SOUNDWAVE_COVERS__">
   <title>soundwave</title>
   <link rel="stylesheet" href="/player.css">
+  <link rel="stylesheet" href="/settings.css">
   <script defer src="/discord.js"></script>
   <script defer src="/windows-audio.js"></script>
   <script defer src="/playback.js"></script>
@@ -20,20 +22,43 @@
   <div class="shell">
     <aside class="sidebar">
       <div class="sidebar-inner">
-        <div class="brand"><img class="brand-icon" src="/soundwave-cat.png" alt="" width="44" height="44"><span class="brand-name">soundwave</span></div>
-        <nav aria-label="Медиатека">
-          <button type="button" class="nav" data-view="discover" aria-label="Обзор" title="Обзор"><span class="icon" aria-hidden="true">&#xE80F;</span><span class="nav-label">Обзор</span></button>
-          <button type="button" class="nav" data-view="wave" aria-label="Моя волна" title="Моя волна"><span class="icon" aria-hidden="true">&#xE7F6;</span><span class="nav-label">Моя волна</span></button>
-          <button type="button" class="nav" data-view="account" aria-label="Мой SoundCloud" title="Мой SoundCloud"><span class="icon" aria-hidden="true">&#xE8F1;</span><span class="nav-label">Мой SoundCloud</span></button>
-          <button type="button" class="nav" data-view="collections" aria-label="Подборки" title="Подборки"><span class="icon" aria-hidden="true">&#xE8A9;</span><span class="nav-label">Подборки</span></button>
-        </nav>
-        <button type="button" class="nav" id="discord-settings" aria-label="Настройки" title="Настройки"><span class="icon" aria-hidden="true">&#xE713;</span></button>
+        <button type="button" class="brand" id="home-brand" aria-label="soundwave, открыть обзор" title="Открыть обзор">
+          <img class="brand-icon" src="/soundwave-cat.png" alt="" width="44" height="44">
+          <span class="brand-name">soundwave</span>
+        </button>
+        <div class="sidebar-scroll">
+          <section aria-labelledby="browse-label">
+            <h2 id="browse-label">Музыка</h2>
+            <nav aria-label="Музыка">
+              <button type="button" class="nav" data-view="discover" aria-label="Обзор" title="Обзор"><span aria-hidden="true" class="glyph g-home"></span><span class="nav-label">Обзор</span></button>
+              <button type="button" class="nav" data-view="wave" aria-label="Моя волна" title="Моя волна"><span aria-hidden="true" class="glyph g-headphones"></span><span class="nav-label">Моя волна</span></button>
+              <button type="button" class="nav" data-view="collections" aria-label="Подборки" title="Подборки"><span aria-hidden="true" class="glyph g-grid"></span><span class="nav-label">Подборки</span></button>
+            </nav>
+          </section>
+          <section aria-labelledby="library-label">
+            <h2 id="library-label">Медиатека</h2>
+            <nav id="account-sections" aria-label="Медиатека">
+              <button type="button" class="nav" data-account-section="likes" aria-label="Лайки" title="Лайки"><span aria-hidden="true" class="glyph g-heart"></span><span class="nav-label">Лайки</span></button>
+              <button type="button" class="nav" data-account-section="playlist-library" aria-label="Плейлисты" title="Плейлисты"><span aria-hidden="true" class="glyph g-playlist"></span><span class="nav-label">Плейлисты</span></button>
+              <button type="button" class="nav" data-account-section="history" aria-label="История" title="История"><span aria-hidden="true" class="glyph g-history"></span><span class="nav-label">История</span></button>
+              <button type="button" class="nav" data-account-section="following" aria-label="Подписки" title="Подписки"><span aria-hidden="true" class="glyph g-users"></span><span class="nav-label">Подписки</span></button>
+              <button type="button" class="nav" data-account-section="uploads" aria-label="Загрузки" title="Загрузки"><span aria-hidden="true" class="glyph g-upload"></span><span class="nav-label">Загрузки</span></button>
+            </nav>
+          </section>
+        </div>
+        <div class="sidebar-footer">
+          <button type="button" data-view="account" class="profile-button" aria-label="Мой SoundCloud" title="Мой SoundCloud">
+            <span id="profile-avatar" class="profile-photo" aria-hidden="true"><span aria-hidden="true" class="glyph g-user"></span><span id="profile-initial"></span></span>
+            <span class="profile-lines"><strong id="profile-name">Мой SoundCloud</strong><small id="profile-note">Войти в аккаунт</small></span>
+          </button>
+          <button type="button" id="discord-settings" aria-label="Настройки" title="Настройки"><span aria-hidden="true" class="glyph g-settings"></span></button>
+        </div>
       </div>
     </aside>
     <main>
       <form id="search" role="search">
         <div class="search-field">
-          <span class="icon" aria-hidden="true">&#xE721;</span>
+          <span aria-hidden="true" class="glyph g-search"></span>
           <input id="query" type="search" aria-label="Трек или исполнитель" aria-keyshortcuts="Control+K" placeholder="Трек или исполнитель" maxlength="160" required>
           <kbd aria-hidden="true">Ctrl K</kbd>
         </div>
@@ -44,39 +69,43 @@
         <div class="feature-copy">
           <h2 id="feature-title">Моя волна</h2>
           <p>Похожие треки по вашим лайкам и плейлистам</p>
-          <button id="start-wave" type="button" class="accent"><span class="icon" aria-hidden="true">&#xE768;</span><span id="wave-button-label">Слушать волну</span></button>
+          <button id="start-wave" type="button" class="accent"><span aria-hidden="true" class="glyph g-play"></span><span id="wave-button-label">Слушать волну</span></button>
         </div>
       </section>
       <section id="home-playlists" aria-labelledby="home-playlists-title" hidden>
         <header class="heading shelf-heading">
           <h2 id="home-playlists-title">Плейлисты</h2>
           <div class="shelf-controls" aria-label="Прокрутка плейлистов">
-            <button id="shelf-previous" class="secondary icon" type="button" aria-label="Листать плейлисты влево" aria-controls="playlist-shelf">&#xE76B;</button>
-            <button id="shelf-next" class="secondary icon" type="button" aria-label="Листать плейлисты вправо" aria-controls="playlist-shelf">&#xE76C;</button>
+            <button id="shelf-previous" class="secondary" type="button" aria-label="Листать плейлисты влево" aria-controls="playlist-shelf"><span aria-hidden="true" class="glyph g-left"></span></button>
+            <button id="shelf-next" class="secondary" type="button" aria-label="Листать плейлисты вправо" aria-controls="playlist-shelf"><span aria-hidden="true" class="glyph g-right"></span></button>
           </div>
         </header>
         <ul id="playlist-shelf" aria-label="Плейлисты SoundCloud"></ul>
-        <p id="shelf-status" role="status" hidden></p>
-        <button id="shelf-signin" class="secondary" type="button" hidden>Войти в SoundCloud</button>
+        <div class="shelf-notice">
+          <p id="shelf-status" role="status" hidden></p>
+          <button id="shelf-signin" class="secondary" type="button" hidden>Войти в SoundCloud</button>
+        </div>
       </section>
-      <header class="heading">
-        <div><h1 id="heading">Обзор</h1><p id="subtitle">Подборки SoundCloud</p></div>
+      <header class="heading section-heading">
+        <button id="account-back" type="button" class="secondary" aria-label="К плейлистам" title="К плейлистам" hidden><span aria-hidden="true" class="glyph g-back"></span></button>
+        <div class="section-title"><h1 id="heading">Обзор</h1><p id="subtitle">Подборки SoundCloud</p></div>
+        <button id="disconnect" type="button" class="secondary" aria-label="Отключить аккаунт" title="Отключить аккаунт" hidden><span aria-hidden="true" class="glyph g-logout"></span><span>Отключить аккаунт</span></button>
         <button id="history-open" class="secondary" type="button" hidden>Вся история</button>
         <div id="genre-track-controls" class="shelf-controls" role="group" aria-label="Прокрутка треков" hidden>
-          <button id="genre-tracks-previous" class="secondary icon" type="button" aria-label="Листать треки влево" aria-controls="tracks">&#xE76B;</button>
-          <button id="genre-tracks-next" class="secondary icon" type="button" aria-label="Листать треки вправо" aria-controls="tracks">&#xE76C;</button>
+          <button id="genre-tracks-previous" class="secondary" type="button" aria-label="Листать треки влево" aria-controls="tracks"><span aria-hidden="true" class="glyph g-left"></span></button>
+          <button id="genre-tracks-next" class="secondary" type="button" aria-label="Листать треки вправо" aria-controls="tracks"><span aria-hidden="true" class="glyph g-right"></span></button>
         </div>
       </header>
       <div id="genre-strip" hidden>
         <div id="genres" class="genres" role="group" aria-label="Жанры SoundCloud"></div>
         <div class="shelf-controls" role="group" aria-label="Прокрутка жанров">
-          <button id="genre-previous" class="secondary icon" type="button" aria-label="Листать жанры влево" aria-controls="genres">&#xE76B;</button>
-          <button id="genre-next" class="secondary icon" type="button" aria-label="Листать жанры вправо" aria-controls="genres">&#xE76C;</button>
+          <button id="genre-previous" class="secondary" type="button" aria-label="Листать жанры влево" aria-controls="genres"><span aria-hidden="true" class="glyph g-left"></span></button>
+          <button id="genre-next" class="secondary" type="button" aria-label="Листать жанры вправо" aria-controls="genres"><span aria-hidden="true" class="glyph g-right"></span></button>
         </div>
       </div>
       <div id="account-pane" hidden>
         <section id="signin-card" aria-labelledby="signin-heading">
-          <div class="signin-icon icon" aria-hidden="true">&#xE8D6;</div>
+          <div class="signin-icon" aria-hidden="true"><span aria-hidden="true" class="glyph g-music"></span></div>
           <h2 id="signin-heading">Вход в SoundCloud</h2>
           <p id="signin-state" role="status"></p>
           <button id="connect" type="button" class="accent">Войти в SoundCloud</button>
@@ -87,17 +116,6 @@
           </div>
           <input id="login-link" type="url" aria-label="Ссылка на страницу входа SoundCloud" readonly hidden>
         </section>
-        <div class="account-session">
-          <button id="disconnect" type="button" class="secondary" hidden>Отключить аккаунт</button>
-        </div>
-        <div id="account-sections" class="genres" aria-label="Библиотека SoundCloud" hidden>
-          <button type="button" data-account-section="likes">Лайки</button>
-          <button type="button" data-account-section="playlist-library">Плейлисты</button>
-          <button type="button" data-account-section="history">История</button>
-          <button type="button" data-account-section="following">Подписки</button>
-          <button type="button" data-account-section="uploads">Загрузки</button>
-        </div>
-        <button id="account-back" type="button" class="secondary" hidden>К плейлистам</button>
         <section id="playlist-library" aria-label="Плейлисты SoundCloud" hidden>
           <div class="playlist-tools">
             <input id="playlist-filter" type="search" aria-label="Фильтр по названию или автору" placeholder="Название или автор" maxlength="160" autocomplete="off">
@@ -116,7 +134,10 @@
       <p id="like-status" role="status" hidden></p>
       <button id="retry" type="button" class="secondary" hidden>Обновить подборку</button>
       <ul id="tracks" aria-label="Треки"></ul>
-      <button id="more" class="secondary" type="button" hidden>Показать ещё</button>
+      <div id="list-end" hidden>
+        <span id="page-status" role="status"></span>
+        <button id="page-retry" class="secondary" type="button" hidden>Повторить загрузку</button>
+      </div>
     </main>
   </div>
   <footer id="now-playing" hidden>
@@ -125,7 +146,7 @@
         <div class="player-art">
           <div id="playing-record" aria-hidden="true"><img src="/player-vinyl.png" alt=""></div>
           <button id="playing-cover" class="player-cover" type="button" aria-label="Действия с текущим треком" title="Действия с текущим треком" aria-haspopup="menu">
-            <span class="icon" aria-hidden="true">&#xE8D6;</span><img id="playing-artwork" alt="" hidden>
+            <span aria-hidden="true" class="glyph g-music"></span><img id="playing-artwork" alt="" hidden>
           </button>
         </div>
         <div class="playing-meta">
@@ -137,15 +158,15 @@
             </a>
           </div>
         </div>
-        <button id="playing-like" class="track-action track-like" type="button" aria-label="Поставить лайк в SoundCloud" aria-pressed="false" disabled>♡</button>
+        <button id="playing-like" class="track-action track-like" type="button" aria-label="Поставить лайк в SoundCloud" aria-pressed="false" disabled></button>
       </div>
       <div class="player-center">
         <div class="transport">
-          <button id="shuffle" class="secondary playback-mode icon" type="button" aria-label="Перемешивание" aria-pressed="false" title="Перемешать очередь">&#xE8B1;</button>
-          <button id="previous" class="secondary" type="button" aria-label="Предыдущий трек" title="Предыдущий трек">⏮&#xFE0E;</button>
-          <button id="toggle-play" class="accent icon" type="button" aria-label="Воспроизвести">&#xE768;</button>
-          <button id="next" class="secondary" type="button" aria-label="Следующий трек" title="Следующий трек">⏭&#xFE0E;</button>
-          <button id="repeat" class="secondary playback-mode" type="button" aria-label="Повтор выключен" aria-pressed="false" title="Повтор выключен"><span class="icon" aria-hidden="true">&#xE8EE;</span><sup id="repeat-one" aria-hidden="true" hidden>1</sup></button>
+          <button id="shuffle" class="secondary playback-mode" type="button" aria-label="Перемешивание" aria-pressed="false" title="Перемешать очередь"><span aria-hidden="true" class="glyph g-shuffle"></span></button>
+          <button id="previous" class="secondary" type="button" aria-label="Предыдущий трек" title="Предыдущий трек"><span aria-hidden="true" class="glyph g-previous"></span></button>
+          <button id="toggle-play" class="accent" type="button" aria-label="Воспроизвести"><span aria-hidden="true" class="glyph g-play"></span></button>
+          <button id="next" class="secondary" type="button" aria-label="Следующий трек" title="Следующий трек"><span aria-hidden="true" class="glyph g-next"></span></button>
+          <button id="repeat" class="secondary playback-mode" type="button" aria-label="Повтор выключен" aria-pressed="false" title="Повтор выключен"><span aria-hidden="true" class="glyph g-repeat"></span><sup id="repeat-one" aria-hidden="true" hidden>1</sup></button>
         </div>
         <div class="seek-group">
           <span id="elapsed" aria-hidden="true">0:00</span>
@@ -159,12 +180,7 @@
       <div class="player-end">
         <div class="volume">
           <button type="button" id="mute" aria-label="Без звука" aria-pressed="false" title="Отключить звук">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 9h4l5-4v14l-5-4H3z"/>
-              <path class="volume-waves" d="M15.5 9a5 5 0 0 1 0 6"/>
-              <path class="volume-waves volume-outer" d="M18.5 6a9 9 0 0 1 0 12"/>
-              <path class="volume-cross" d="m16 10 5 5m0-5-5 5"/>
-            </svg>
+            <span aria-hidden="true" class="glyph g-volume"></span>
           </button>
           <span class="slider volume-slider">
             <span class="slider-rail" aria-hidden="true"><span class="slider-fill"></span></span>
@@ -177,7 +193,7 @@
     <p id="playback-status" role="status" hidden></p>
   </footer>
   <div id="track-menu" class="track-menu" role="menu" aria-label="Действия с треком" hidden>
-    <button id="menu-playlists" type="button" role="menuitem" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-controls="track-playlists">Добавить в плейлист <span aria-hidden="true">›</span></button>
+    <button id="menu-playlists" type="button" role="menuitem" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-controls="track-playlists">Добавить в плейлист <span aria-hidden="true" class="glyph g-right"></span></button>
     <button id="menu-like" type="button" role="menuitem" tabindex="-1">Поставить лайк</button>
     <button id="menu-remove" type="button" role="menuitem" tabindex="-1" hidden>Убрать из плейлиста</button>
     <button id="menu-queue" type="button" role="menuitem" tabindex="-1">Добавить в очередь</button>
@@ -226,22 +242,103 @@
       </div>
     </div>
   </dialog>
-  <dialog id="discord-dialog" aria-labelledby="discord-heading">
-    <form method="dialog">
-      <h2 id="discord-heading">Настройки</h2>
-      <label id="holiday-toggle"><input id="holiday-enabled" type="checkbox" role="switch"> Новогодняя тема</label>
-      <label for="discord-id" id="discord-id-label">Application ID</label>
-      <input id="discord-id" inputmode="numeric" maxlength="20" autocomplete="off">
-      <a id="discord-portal" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">Портал разработчика Discord</a>
-      <label id="discord-toggle"><input id="discord-enabled" type="checkbox"> Показывать текущий трек в Discord</label>
-      <p id="discord-message" role="status" hidden></p>
-      <div class="dialog-actions">
-        <button id="discord-cancel" class="secondary" type="button">Отмена</button>
-        <button class="accent" type="submit">Сохранить</button>
-      </div>
-      <div class="settings-footer">
-        <small lang="en">created by chhoko</small>
-        <small id="app-version" aria-label="Версия __SOUNDWAVE_VERSION__">v__SOUNDWAVE_VERSION__</small>
+  <dialog id="discord-dialog" aria-label="Настройки">
+    <form method="dialog" class="preferences">
+      <aside class="settings-menu">
+        <button id="settings-profile" type="button" title="Открыть Мой SoundCloud">
+          <span id="settings-avatar" class="profile-photo" aria-hidden="true"><span id="settings-initial"></span></span>
+          <span><strong id="settings-username"></strong><small id="settings-account"></small></span>
+          <img data-src="/settings/arrow-left.svg" alt="">
+        </button>
+        <h3>Приложение</h3>
+        <nav aria-label="Приложение">
+            <button type="button" data-panel="general" title="Общее" aria-label="Общее"><img data-src="/settings/gear-six.svg" alt=""><span>Общее</span></button>
+            <button type="button" data-panel="audio" title="Аудио" aria-label="Аудио"><img data-src="/settings/headphones.svg" alt=""><span>Аудио</span></button>
+            <button type="button" data-panel="about" title="О приложении" aria-label="О приложении"><img data-src="/settings/info.svg" alt=""><span>О приложении</span></button>
+            <button type="button" data-panel="integrations" title="Интеграции" aria-label="Интеграции"><img data-src="/settings/link-simple.svg" alt=""><span>Интеграции</span></button>
+            <button type="button" data-panel="network" title="Прокси" aria-label="Прокси"><img data-src="/settings/globe.svg" alt=""><span>Прокси</span></button>
+        </nav>
+        <div class="settings-footer">
+          <small lang="en">created by chhoko</small>
+          <small id="app-version" aria-label="Версия __SOUNDWAVE_VERSION__">v__SOUNDWAVE_VERSION__</small>
+        </div>
+      </aside>
+      <div class="settings-content">
+        <header class="settings-head">
+          <h2 id="discord-heading" tabindex="-1">Прокси</h2>
+          <button type="button" class="secondary" id="network-check" disabled>Проверить</button>
+          <button type="submit" class="accent" id="settings-save" hidden>Сохранить</button>
+          <button id="discord-cancel" type="button" aria-label="Закрыть настройки" title="Закрыть без сохранения (Esc)"><img data-src="/settings/x.svg" alt=""></button>
+        </header>
+        <p id="discord-message" role="status" hidden></p>
+        <div class="settings-scroll">
+          <section data-settings="network" id="sc-network" aria-label="Прокси">
+            <div class="connection-path" aria-hidden="true">
+              <div><i><img data-src="/settings/desktop.svg" alt=""></i>Ваш компьютер</div>
+              <span class="connection-node"><img data-src="/settings/globe.svg" alt=""><strong>Обычный</strong></span>
+              <div><i><img data-src="/settings/music-note.svg" alt=""></i>Музыка</div>
+            </div>
+            <div id="network-result" role="status" aria-live="polite"></div>
+            <h3 id="network-label">Режим прокси</h3>
+            <div class="network-options">
+              <div role="radiogroup" aria-labelledby="network-label">
+                <button type="button" role="radio" data-route="direct" aria-checked="false" tabindex="-1">
+                  <img data-src="/settings/prohibit.svg" alt=""><span><strong>Выключено</strong><small>Музыка и каталог загружаются напрямую</small></span>
+                </button>
+                <button type="button" role="radio" data-route="normal" aria-checked="false" tabindex="-1">
+                  <img data-src="/settings/globe.svg" alt=""><span><strong>Обычный</strong><small>Используются настройки подключения Windows</small></span>
+                </button>
+                <button type="button" role="radio" data-route="stream" aria-checked="false" tabindex="-1" disabled>
+                  <img data-src="/settings/sparkle.svg" alt=""><span><strong>Потоковый</strong><small>Ещё в разработке</small></span>
+                </button>
+                <button type="button" role="radio" data-route="custom" aria-checked="false" tabindex="-1">
+                  <img data-src="/settings/link-simple.svg" alt=""><span><strong>Свой прокси</strong><small>Через локальный HTTP CONNECT или SOCKS5</small></span>
+                </button>
+                <button type="button" role="radio" data-route="zapret" aria-checked="false" tabindex="-1">
+                  <img data-src="/settings/lock-simple.svg" alt=""><span><strong>Zapret</strong><small>Прямое соединение с уже запущенным Zapret</small></span>
+                </button>
+              </div>
+            </div>
+            <div id="network-detail" hidden>
+              <div id="network-fields" hidden>
+                <select id="network-mode" aria-label="Протокол локального прокси">
+                  <option value="http">HTTP CONNECT</option>
+                  <option value="socks5">SOCKS5</option>
+                </select>
+                <label id="network-address"><span>127.0.0.1</span><span aria-hidden="true">:</span>
+                  <input id="network-port" aria-label="Порт локального прокси" type="text" inputmode="numeric" maxlength="5" autocomplete="off" disabled>
+                </label>
+              </div>
+              <div id="network-direct" hidden>
+                <select id="network-target" aria-label="Подключение без встроенного прокси">
+                  <option value="direct">Прямое соединение</option>
+                  <option value="system">Настройки Windows</option>
+                </select>
+              </div>
+              <p id="network-hint"></p>
+              <label id="network-backup-row" class="setting-row" hidden>При обрыве использовать подключение Windows<input id="network-backup" type="checkbox" role="switch"></label>
+            </div>
+          </section>
+          <section data-settings="general" class="settings-block" hidden>
+            <label id="holiday-toggle" class="setting-row">Новогодняя тема<input id="holiday-enabled" type="checkbox" role="switch"></label>
+          </section>
+          <section data-settings="audio" class="settings-block" hidden>
+            <label for="settings-volume" class="setting-row">Громкость <output id="settings-level" for="settings-volume"></output></label>
+            <input id="settings-volume" type="range" min="0" max="100" step="1" value="50">
+          </section>
+          <section data-settings="about" class="settings-block" hidden>
+            <h3>soundwave</h3>
+            <p>Плеер для SoundCloud · v__SOUNDWAVE_VERSION__</p>
+            <p lang="en">created by chhoko</p>
+            <p>Иконки настроек · Phosphor Icons (MIT)</p>
+          </section>
+          <section data-settings="integrations" class="settings-block" hidden>
+            <label id="discord-toggle" class="setting-row">Показывать трек в Discord<input id="discord-enabled" type="checkbox" role="switch"></label>
+            <label for="discord-id" id="discord-id-label">Application ID</label>
+            <input id="discord-id" inputmode="numeric" maxlength="20" autocomplete="off">
+            <a id="discord-portal" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">Портал разработчика Discord</a>
+          </section>
+        </div>
       </div>
     </form>
   </dialog>

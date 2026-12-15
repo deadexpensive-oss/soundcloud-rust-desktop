@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
+use ureq::http::Method;
 use url::Url;
 
 use super::{urn_id, Api, API};
@@ -60,15 +61,15 @@ impl Api {
         let playlist_id = match &edit.destination {
             Destination::Existing(id) => id,
             Destination::New(title) => {
-                let response = self
-                    .catalog_agent
-                    .post(format!("{API}/playlists"))
-                    .header("Accept", "application/json")
-                    .header("Authorization", header)
-                    .send_json(json!({ "playlist": {
+                let response = self.transport.request(
+                    Method::POST,
+                    &format!("{API}/playlists"),
+                    header,
+                    Some(json!({ "playlist": {
                         "title": title, "sharing": "private",
                         "tracks": [{ "urn": format!("soundcloud:tracks:{}", edit.track_id) }]
-                    } }))?;
+                    } })),
+                )?;
                 return if response.status().is_success() {
                     Ok(true)
                 } else {
@@ -86,12 +87,12 @@ impl Api {
         let Some(tracks) = edit_tracks(&current, edit.track_id, edit.remove)? else {
             return Ok(false);
         };
-        let result = self
-            .catalog_agent
-            .put(address.as_str())
-            .header("Accept", "application/json")
-            .header("Authorization", header)
-            .send_json(json!({ "playlist": { "tracks": tracks } }))?;
+        let result = self.transport.request(
+            Method::PUT,
+            address.as_str(),
+            header,
+            Some(json!({ "playlist": { "tracks": tracks } })),
+        )?;
         if !result.status().is_success() {
             return Err(ureq::Error::StatusCode(result.status().as_u16()));
         }

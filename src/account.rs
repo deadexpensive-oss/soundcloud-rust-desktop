@@ -124,7 +124,7 @@ impl Credentials {
         fs::create_dir_all(directory)?;
         let path = directory.join("api-credentials.dat");
         let data = Zeroizing::new(serde_json::to_vec(self)?);
-        replace_encrypted(&path, &protect(&data, true)?)
+        replace_file(&path, &protect(&data, true)?)
     }
 }
 
@@ -173,11 +173,11 @@ impl Session {
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let encoded = Zeroizing::new(serde_json::to_vec(self)?);
-        replace_encrypted(path, &protect(&encoded, true)?)
+        replace_file(path, &protect(&encoded, true)?)
     }
 }
 
-fn replace_encrypted(path: &Path, data: &[u8]) -> io::Result<()> {
+pub(crate) fn replace_file(path: &Path, data: &[u8]) -> io::Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&temporary, data)?;
     let result = fs::rename(&temporary, path);

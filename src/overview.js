@@ -69,8 +69,7 @@ function addPlaylistArtwork(cover, artwork) {
   image.loading = 'lazy';
   image.decoding = 'async';
   image.draggable = false;
-  image.onerror = () => image.remove();
-  image.src = url;
+  setCoverImage(image, url);
   cover.append(image);
 }
 
@@ -83,8 +82,7 @@ function playlistTile(list, { square = false } = {}) {
   button.dataset.saved = String(list.section !== 'playlists');
   button.title = list.title;
   const cover = document.createElement('span');
-  cover.className = 'shelf-cover icon';
-  cover.textContent = '\uE8F1';
+  cover.className = 'shelf-cover';
   cover.setAttribute('aria-hidden', 'true');
   const artwork = coverUrl(list.artwork) || playlistCovers.get(list.urn);
   if (!artwork && list.count !== 0 && !playlistCovers.has(list.urn)) button.dataset.needsCover = '';
@@ -126,6 +124,8 @@ function renderPlaylistShelf() {
       : !home.playlists.length ? 'Здесь пока нет плейлистов.' : '');
   status.hidden = !status.textContent;
   $('#shelf-signin').hidden = !account.checked || account.connected;
+  $('.shelf-heading').hidden = !account.connected;
+  $('.shelf-heading .shelf-controls').hidden = !rows.length;
   updateShelfControls();
   observePlaylistCovers(shelf);
 }
@@ -184,66 +184,99 @@ function animateHalftone() {
   const canvas = $('#wave-halftone');
   const context = canvas.getContext('2d');
   if (!context) return;
-  const source = new Image();
-  source.src = '/wave-hero.jpg';
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
-  const cols = 102;
-  const rows = 51;
-  const dots = [];
-  const light = new Float32Array(cols);
   let visible = false;
   let timer;
-  let time = 0;
+  let phase = 0;
+  let lastTime = 0;
+  let image;
+  let step;
+  let dots;
+  const levels = 32;
+
+  // Cache the alpha masks once per dot size. Each frame only copies tiny cells
+  // into one reusable buffer, without creating a canvas path for every dot.
+  function dotMasks(pitch) {
+    const alpha = new Uint8ClampedArray((levels + 1) * pitch * pitch);
+    const center = (pitch - 1) / 2;
+    for (let n = 1; n <= levels; n++) {
+      const radius = pitch * 0.44 * n / levels;
+      let pos = n * pitch * pitch;
+      for (let y = 0; y < pitch; y++) {
+        for (let x = 0; x < pitch; x++) {
+          const coverage = radius + 0.5 - Math.hypot(x - center, y - center);
+          alpha[pos++] = 255 * Math.min(1, radius * 2) * coverage;
+        }
+      }
+    }
+    return alpha;
+  }
 
   function draw() {
-    for (let x = 0; x < cols; x++) light[x] = Math.sin(x * 0.095 - time) * 0.28 + 0.9;
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.fillStyle = '#eceeed';
-    context.beginPath();
-    for (const { col, x, y, tone } of dots) {
-      const radius = Math.min(2.15, tone * light[col] * 2.45);
-      context.moveTo(x + radius, y);
-      context.arc(x, y, radius, 0, Math.PI * 2);
+    if (!image) return;
+    const { width, height, data } = image;
+    const stride = 4 * width;
+    for (let left = 0; left < width; left += step) {
+      const x = left + step / 2;
+      const u = x / width;
+      const angle = 7.6 * u - phase;
+      const envelope = Math.sin(Math.PI * u);
+      const drift = 0.035 * Math.sin(phase * 0.77 + u * 4.5);
+      const y0 = (0.50 + drift + (0.12 + 0.075 * envelope) * Math.sin(angle)) * height;
+      const edge = Math.min(1, envelope * 2.45);
+      const half = height * (0.205 + 0.085 * envelope) * Math.sqrt(edge * (2 - edge))
+        * (1 + 0.18 * Math.cos(angle * 2 + phase * 0.43));
+      const highlight = 0.29 * Math.sin(1.48 * angle + phase * 0.93);
+      const strength = (0.35 + 0.81 * edge) * (0.87 + 0.13 * Math.cos(angle * 1.7));
+      for (let top = 0; top < height; top += step) {
+        const d = (top + step / 2 - y0) / half;
+        const light = 1 - (d - highlight) * (d - highlight) * 0.86;
+        const tone = Math.abs(d) >= 1 ? 0 : strength * (1 - d * d) * (0.63 + 0.37 * light);
+        let source = Math.round(levels * Math.min(1, tone)) * step * step;
+        for (let row = 0; row < step; row++) {
+          let offset = (top + row) * stride + left * 4 + 3;
+          for (let col = 0; col < step; col++, offset += 4) data[offset] = dots[source++];
+        }
+      }
     }
-    context.fill();
+    context.putImageData(image, 0, 0);
+  }
+
+  function tick() {
+    const now = performance.now();
+    phase += Math.min(now - lastTime, 120) * 0.00078;
+    lastTime = now;
+    draw();
   }
 
   function syncMotion() {
     clearInterval(timer);
-    if (!dots.length) return;
-    if (reduce.matches) {
-      time = 0;
-      draw();
-    } else if (visible && !document.hidden && !$('#update-dialog').open) {
-      timer = setInterval(() => {
-        time += 0.11;
-        draw();
-      }, 125);
+    if (!visible || document.hidden || $('dialog[open]')) return;
+    if (reduce.matches) phase = 0;
+    draw();
+    if (!reduce.matches) {
+      lastTime = performance.now();
+      timer = setInterval(tick, 75);
     }
   }
 
-  source.onload = () => {
-    const sampler = document.createElement('canvas');
-    sampler.width = cols;
-    sampler.height = rows;
-    const sampling = sampler.getContext('2d');
-    sampling.drawImage(source, 0, 0, cols, rows);
-    const pixels = sampling.getImageData(0, 0, cols, rows).data;
-    for (let row = 0; row < rows; row++) {
-      for (let col = 0; col < cols; col++) {
-        const tone = pixels[(row * cols + col) * 4] / 255;
-        if (tone > 0.08) dots.push({ col, x: col * 5 + 2.5, y: row * 5 + 2.5, tone: Math.sqrt(tone) });
-      }
-    }
-    draw();
+  new ResizeObserver(([{ contentRect: { width, height } }]) => {
+    if (width < 10 || height < 10) return;
+    const scale = Math.min(window.devicePixelRatio || 1, 1.5);
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    step = Math.round(Math.max(3, Math.min(5, width / 78)) * scale);
+    dots = dotMasks(step);
+    image = context.createImageData(canvas.width - canvas.width % step, canvas.height - canvas.height % step);
+    image.data.fill(250);
     syncMotion();
-  };
+  }).observe(canvas);
   new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
     syncMotion();
   }).observe(canvas);
   document.addEventListener('visibilitychange', syncMotion);
-  $('#update-dialog').addEventListener('toggle', syncMotion);
+  for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('toggle', syncMotion);
   reduce.addEventListener('change', syncMotion);
 }
 

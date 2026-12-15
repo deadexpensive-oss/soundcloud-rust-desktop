@@ -58,6 +58,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .map_err(|_| io::Error::other("Не удалось защитить локальный интерфейс."))?;
     let request_token = URL_SAFE_NO_PAD.encode(random);
     let page = include_str!("player.html")
+        .replace(
+            "__SOUNDWAVE_COVERS__",
+            if catalog.media_route().is_system() {
+                "system"
+            } else {
+                "routed"
+            },
+        )
         .replace("__PLAYER_REQUEST_TOKEN__", &request_token)
         .replace("__SOUNDWAVE_VERSION__", env!("CARGO_PKG_VERSION"));
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
@@ -74,7 +82,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut presence_worker = Some(worker);
     let presence_protocol = presence.clone();
     let proxy = event_loop.create_proxy();
-    let mut audio = audio::Output::new(proxy.clone());
+    let mut audio = audio::Output::new(proxy.clone(), catalog.media_route());
     let mut updater = update::Updater::new(profile.clone(), proxy.clone());
     let update_token = request_token.clone();
     let mut context = WebContext::new(Some(profile.join("WebView2")));
@@ -104,9 +112,74 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 responder.respond(response(405, "text/plain", Vec::new()));
                 return;
             }
+            if path.starts_with("/artwork/") && request.uri().query().is_none() {
+                catalog.handle(&request, responder);
+                return;
+            }
 
+            macro_rules! settings_icon {
+                ($name:literal) => {
+                    (
+                        "image/svg+xml",
+                        include_bytes!(concat!("assets/settings/", $name, ".svg")).as_slice(),
+                    )
+                };
+            }
+            macro_rules! player_icon {
+                ($name:literal) => {
+                    (
+                        "image/svg+xml",
+                        include_bytes!(concat!("assets/player/", $name, ".svg")).as_slice(),
+                    )
+                };
+            }
             let (kind, body) = match request.uri().path() {
                 "/" => ("text/html; charset=utf-8", page.as_bytes()),
+                "/ui/house-simple.svg" => player_icon!("house-simple"),
+                "/ui/grid-four.svg" => player_icon!("grid-four"),
+                "/ui/magnifying-glass.svg" => player_icon!("magnifying-glass"),
+                "/ui/caret-right.svg" => player_icon!("caret-right"),
+                "/ui/caret-left.svg" => player_icon!("caret-left"),
+                "/ui/plus.svg" => player_icon!("plus"),
+                "/ui/shuffle.svg" => player_icon!("shuffle"),
+                "/ui/repeat.svg" => player_icon!("repeat"),
+                "/ui/repeat-once.svg" => player_icon!("repeat-once"),
+                "/ui/speaker-high.svg" => player_icon!("speaker-high"),
+                "/ui/speaker-low.svg" => player_icon!("speaker-low"),
+                "/ui/speaker-slash.svg" => player_icon!("speaker-slash"),
+                "/ui/list-plus.svg" => player_icon!("list-plus"),
+                "/ui/minus-circle.svg" => player_icon!("minus-circle"),
+                "/ui/sign-out.svg" => player_icon!("sign-out"),
+                "/ui/play-fill.svg" => player_icon!("play-fill"),
+                "/ui/pause-fill.svg" => player_icon!("pause-fill"),
+                "/ui/skip-back-fill.svg" => player_icon!("skip-back-fill"),
+                "/ui/skip-forward-fill.svg" => player_icon!("skip-forward-fill"),
+                "/ui/waveform-fill.svg" => player_icon!("waveform-fill"),
+                "/ui/heart-fill.svg" => player_icon!("heart-fill"),
+                "/settings.css" => (
+                    "text/css; charset=utf-8",
+                    include_bytes!("settings.css").as_slice(),
+                ),
+                "/settings/desktop.svg" => settings_icon!("desktop"),
+                "/settings/globe.svg" => settings_icon!("globe"),
+                "/settings/music-note.svg" => settings_icon!("music-note"),
+                "/settings/prohibit.svg" => settings_icon!("prohibit"),
+                "/settings/sparkle.svg" => settings_icon!("sparkle"),
+                "/settings/link-simple.svg" => settings_icon!("link-simple"),
+                "/settings/lock-simple.svg" => settings_icon!("lock-simple"),
+                "/settings/gear-six.svg" => settings_icon!("gear-six"),
+                "/settings/heart.svg" => settings_icon!("heart"),
+                "/settings/clock-counter-clockwise.svg" => {
+                    settings_icon!("clock-counter-clockwise")
+                }
+                "/settings/user.svg" => settings_icon!("user"),
+                "/settings/users.svg" => settings_icon!("users"),
+                "/settings/upload-simple.svg" => settings_icon!("upload-simple"),
+                "/settings/info.svg" => settings_icon!("info"),
+                "/settings/playlist.svg" => settings_icon!("playlist"),
+                "/settings/x.svg" => settings_icon!("x"),
+                "/settings/headphones.svg" => settings_icon!("headphones"),
+                "/settings/arrow-left.svg" => settings_icon!("arrow-left"),
                 "/player.css" => (
                     "text/css; charset=utf-8",
                     include_bytes!("player.css").as_slice(),
@@ -150,10 +223,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 "/soundcloud-source.png" => (
                     "image/png",
                     include_bytes!("assets/soundcloud-source.png").as_slice(),
-                ),
-                "/wave-hero.jpg" => (
-                    "image/jpeg",
-                    include_bytes!("assets/wave-hero.jpg").as_slice(),
                 ),
                 "/soundwave-cat.png" => (
                     "image/png",

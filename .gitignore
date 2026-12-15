@@ -7,6 +7,10 @@
 /auth-server/gateway.json
 /auth-server/function.zip
 /auth-server/.deploy/
+/catalog-server/.deno/
+/catalog-server/.deploy/
+soundcloud-network.json
+soundcloud-network.*.tmp
 account.dat
 account.lock
 account.*.tmp

@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::time::Duration;
+use ureq::http::Method;
 use url::Url;
 
 use super::{collection, track, Api, API};
@@ -121,11 +121,8 @@ impl Api {
         let mut url = api_url("/resolve");
         url.query_pairs_mut().append_pair("url", permalink.as_str());
         let mut response = self
-            .catalog_agent
-            .get(url.as_str())
-            .header("Accept", "application/json")
-            .header("Authorization", header)
-            .call()?;
+            .transport
+            .request(Method::GET, url.as_str(), header, None)?;
         if response.status().is_redirection() {
             let target = redirect_to(&url, response.headers())
                 .filter(is_catalog_resource)
@@ -150,13 +147,8 @@ impl Api {
             return Err(MISSING_STREAM);
         }
         let reply = self
-            .catalog_agent
-            .get(url.as_str())
-            .config()
-            .timeout_global(Some(Duration::from_secs(4)))
-            .build()
-            .header("Authorization", header)
-            .call()?;
+            .transport
+            .request(Method::GET, url.as_str(), header, None)?;
         if !reply.status().is_redirection() {
             return Err(MISSING_STREAM);
         }
@@ -223,8 +215,11 @@ fn is_catalog_resource(url: &Url) -> bool {
 }
 
 pub(crate) fn is_media(url: &Url) -> bool {
+    url.path().ends_with(".m3u8") && is_media_resource(url)
+}
+
+pub(crate) fn is_media_resource(url: &Url) -> bool {
     valid_https(url)
-        && url.path().ends_with(".m3u8")
         && url.host_str().is_some_and(|host| {
             host == "playback.media-streaming.soundcloud.cloud" || host.ends_with(".sndcdn.com")
         })

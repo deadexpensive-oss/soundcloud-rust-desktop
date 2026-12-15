@@ -192,7 +192,7 @@ function playbackPosition() {
 
 function updatePlayButton() {
   const button = $('#toggle-play');
-  button.textContent = playback.wantsPlay ? '\uE769' : '\uE768';
+  button.dataset.action = playback.wantsPlay ? 'pause' : 'play';
   button.setAttribute('aria-label', playback.wantsPlay ? 'Пауза' : 'Воспроизвести');
   updatePlaybackHighlight();
   updateRecordMotion();
@@ -216,8 +216,11 @@ function showPlayingTrack(track) {
   $('#playing-artist').textContent = track.artist;
   const artwork = $('#playing-artwork');
   artwork.hidden = !track.artwork;
-  if (track.artwork) artwork.src = track.artwork;
-  else artwork.removeAttribute('src');
+  if (track.artwork) setCoverImage(artwork, track.artwork, () => { artwork.hidden = true; });
+  else {
+    artwork.onload = artwork.onerror = null;
+    artwork.removeAttribute('src');
+  }
   const like = $('#playing-like');
   like.dataset.urn = track.urn || '';
   like.dataset.private = String(track.private);
@@ -458,7 +461,8 @@ async function playAt(index, { resume = 0, retries = 0, failures = 0, skippedSta
   } catch (error) {
     if (signal.aborted) return;
     const unavailable = [403, 422].includes(error.status);
-    const retry = !unavailable && ![401, 429].includes(error.status);
+    // A blocked API or disconnected proxy affects the whole queue. Keep this track selected.
+    const retry = !unavailable && ![401, 429, 451, 504].includes(error.status);
     await recoverPlayback(signal, error.message || 'SoundCloud не отдаёт этот трек.', {
       retry, skip: unavailable && !resume,
     });
@@ -511,7 +515,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (event.detail === 'previous' && !$('#previous').disabled) previousTrack();
   });
   document.addEventListener('visibilitychange', updateRecordMotion);
-  $('#playing-artwork').onerror = event => { event.target.hidden = true; };
   audio.addEventListener('playing', () => {
     const attempt = playback.attempt;
     if (!attempt || !playback.ready) return;

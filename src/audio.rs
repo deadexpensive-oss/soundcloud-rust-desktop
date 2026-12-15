@@ -16,6 +16,8 @@ use windows::{
 };
 use wry::WebView;
 
+mod routed;
+
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 
 // The UI reports a slider position in 0..=1. MediaPlayer expects linear gain.
@@ -64,8 +66,18 @@ pub(crate) enum Command {
 
 pub(crate) enum Event {
     Command(Command),
-    Media { id: u32, notice: Notice },
-    Key { id: u32, key: &'static str },
+    Prepared {
+        id: u32,
+        source: Option<routed::Source>,
+    },
+    Media {
+        id: u32,
+        notice: Notice,
+    },
+    Key {
+        id: u32,
+        key: &'static str,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -79,15 +91,17 @@ pub(crate) enum Notice {
 
 pub(crate) struct Output {
     proxy: EventLoopProxy<AppEvent>,
+    route: crate::catalog::MediaRoute,
     track: Option<Track>,
     previous: bool,
     next: bool,
 }
 
 impl Output {
-    pub(crate) fn new(proxy: EventLoopProxy<AppEvent>) -> Self {
+    pub(crate) fn new(proxy: EventLoopProxy<AppEvent>, route: crate::catalog::MediaRoute) -> Self {
         Self {
             proxy,
+            route,
             track: None,
             previous: false,
             next: false,
@@ -97,6 +111,17 @@ impl Output {
     pub(crate) fn handle(&mut self, event: Event, webview: &WebView) {
         match event {
             Event::Command(command) => self.command(command, webview),
+            Event::Prepared { id, source } => {
+                if let Some(track) = self.track.as_mut().filter(|track| track.id == id) {
+                    if let Some(source) =
+                        source.filter(|s| track.player.SetSource(&s.media).is_ok())
+                    {
+                        track.routed = Some(source);
+                    } else {
+                        track.notice(Notice::Failed, webview);
+                    }
+                }
+            }
             Event::Media { id, notice } => {
                 if let Some(track) = self.track.as_mut().filter(|track| track.id == id) {
                     track.notice(notice, webview);
@@ -131,11 +156,11 @@ impl Output {
                 match Track::open(
                     &self.proxy,
                     id,
-                    stream.as_str(),
+                    stream,
+                    self.route.agent(),
                     position,
                     volume,
-                    &title,
-                    &artist,
+                    (&title, &artist),
                 ) {
                     Ok(track) => {
                         track.controls(self.previous, self.next);
@@ -207,6 +232,8 @@ impl Output {
 
 struct Track {
     id: u32,
+    _loader: Option<routed::Loader>,
+    routed: Option<routed::Source>,
     player: MediaPlayer,
     session: MediaPlaybackSession,
     transport: Option<SystemMediaTransportControls>,
@@ -220,11 +247,11 @@ impl Track {
     fn open(
         proxy: &EventLoopProxy<AppEvent>,
         id: u32,
-        url: &str,
+        url: url::Url,
+        route: Option<ureq::Agent>,
         position: f64,
         volume: f64,
-        title: &str,
-        artist: &str,
+        (title, artist): (&str, &str),
     ) -> Result<Self> {
         let player = MediaPlayer::new()?;
         let setup: Result<Self> = (|| {
@@ -237,10 +264,24 @@ impl Track {
             session.PlaybackStateChanged(&signal(proxy, id, Notice::State))?;
             session.SeekCompleted(&signal(proxy, id, Notice::Seeked))?;
             let transport = transport_controls(&player, proxy, id, title, artist).ok();
-            let source = MediaSource::CreateFromUri(&Uri::CreateUri(&HSTRING::from(url))?)?;
-            player.SetSource(&source)?;
+            let loader = if let Some(client) = route {
+                Some(
+                    routed::Loader::start(proxy.clone(), id, url, client).map_err(|_| {
+                        windows::core::Error::from_hresult(windows::core::HRESULT(
+                            0x80004005_u32 as i32,
+                        ))
+                    })?,
+                )
+            } else {
+                let source =
+                    MediaSource::CreateFromUri(&Uri::CreateUri(&HSTRING::from(url.as_str()))?)?;
+                player.SetSource(&source)?;
+                None
+            };
             Ok(Self {
                 id,
+                _loader: loader,
+                routed: None,
                 player: player.clone(),
                 session,
                 transport,

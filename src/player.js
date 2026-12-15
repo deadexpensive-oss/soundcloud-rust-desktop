@@ -14,7 +14,7 @@ const view = {
 };
 const account = {
   checked: false, connected: false, pending: false, exchanging: false, username: '', section: 'likes',
-  tracks: [], playlists: [], next: null, selected: null, error: '', busy: false, loginUrl: '', profilePending: false,
+  tracks: [], playlists: [], next: null, selected: null, error: '', busy: false, loginUrl: '', profileRequest: null, avatar: '',
 };
 const apiQueue = [];
 let apiRunning = false;
@@ -50,10 +50,31 @@ function soundUrl(value) {
 function coverUrl(value) {
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && url.hostname.endsWith('.sndcdn.com') ? url.href : null;
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port
+      && url.hostname.endsWith('.sndcdn.com') ? url.href : null;
   } catch {
     return null;
   }
+}
+
+// Some networks only reach one SoundCloud image host. Keep canonical links for Discord.
+let preferredCoverHost = '';
+let routeArtwork = $('meta[name="soundwave-artwork"]').content === 'routed';
+function setCoverImage(image, value, failed = () => image.remove()) {
+  const original = coverUrl(value);
+  if (!original) return failed();
+  const url = new URL(original);
+  const mirror = !url.search && !url.hash && ['i1.sndcdn.com', 'i2.sndcdn.com'].includes(url.hostname);
+  if (mirror && preferredCoverHost) url.hostname = preferredCoverHost;
+  const source = () => routeArtwork && mirror ? '/artwork/' + url.host + url.pathname : url.href;
+  image.onload = null;
+  image.onerror = mirror ? () => {
+    image.onerror = failed;
+    url.hostname = url.hostname === 'i1.sndcdn.com' ? 'i2.sndcdn.com' : 'i1.sndcdn.com';
+    image.onload = () => { preferredCoverHost = url.hostname; };
+    image.src = source();
+  } : failed;
+  image.src = source();
 }
 
 function normalizeTrack(raw) {
@@ -101,8 +122,70 @@ async function collectionTracks(key, signal) {
   return tracks;
 }
 
+// Keep appending to the same list until the owner of the view changes.
+const listEnd = $('#list-end');
+const paging = { seen: new Set(), pending: false, error: '' };
+const pageObserver = new IntersectionObserver(entries => {
+  if (entries.at(-1)?.isIntersecting && !paging.error) loadNextPage();
+}, { rootMargin: '0px 0px 180px' });
+
+function nextCursor(next, seen) {
+  if (!next) return null;
+  const key = next.key + ':' + next.value;
+  if (seen.has(key)) return null;
+  seen.add(key);
+  return next;
+}
+
+function hasNextPage() {
+  if (view.task?.signal.aborted) return false;
+  if (view.name === 'search') return Boolean(view.next);
+  return view.name === 'account' && account.connected && Boolean(account.next);
+}
+
+function syncListEnd() {
+  pageObserver.disconnect();
+  const available = hasNextPage();
+  listEnd.hidden = !available;
+  $('#page-retry').hidden = !paging.error;
+  $('#page-status').textContent = paging.error || (paging.pending ? 'Загружаем…' : '');
+  if (available && !paging.pending && !paging.error && !document.hidden && !$('dialog[open]')) {
+    pageObserver.observe(listEnd);
+  }
+}
+
+function loadNextPage() {
+  if (!hasNextPage() || paging.pending || document.hidden || $('dialog[open]')) return;
+  if (view.loading || (view.name === 'account' && account.busy)) return;
+  paging.pending = true;
+  paging.error = '';
+  syncListEnd();
+  if (view.name === 'account') loadAccountSection(account.section, account.selected, true);
+  else runSearch(view.search, true);
+}
+
+$('#page-retry').onclick = loadNextPage;
+document.addEventListener('visibilitychange', syncListEnd);
+for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('toggle', syncListEnd);
+
+function appendTracks(list, tracks) {
+  // Adjacent SoundCloud pages can overlap, especially when likes change while scrolling.
+  const urls = new Set(list.map(track => track.url));
+  const urns = new Set(list.map(track => track.urn).filter(Boolean));
+  for (const track of tracks) {
+    if (urls.has(track.url) || (track.urn && urns.has(track.urn))) continue;
+    urls.add(track.url);
+    if (track.urn) urns.add(track.urn);
+    list.push(track);
+  }
+}
+
 function beginTask() {
   view.task?.abort();
+  pageObserver.disconnect();
+  paging.seen.clear();
+  paging.pending = false;
+  paging.error = '';
   stopObservingPlaylistCovers();
   closeTrackMenu();
   $('#playlist-result').hidden = true;
@@ -134,17 +217,18 @@ async function showCollection(key, refresh = false) {
 }
 
 async function runSearch(query, append = false) {
-  const signal = beginTask();
+  const signal = append ? view.task.signal : beginTask();
   const next = append ? view.next : null;
   view.name = 'search';
   view.search = query;
   view.message = '';
-  view.loading = true;
+  view.loading = !append;
   if (!append) {
     view.next = null;
     view.results = [];
+    window.scrollTo(0, 0);
+    render();
   }
-  render();
   try {
     const params = new URLSearchParams({ q: query });
     if (next) params.set(next.key, next.value);
@@ -152,21 +236,24 @@ async function runSearch(query, append = false) {
     const data = await api(url, { signal }).catch(async error => {
       signal.throwIfAborted();
       if (!error.retryable) throw error;
-      setStatus('SoundCloud не ответил. Повторяем поиск…');
+      if (!append) setStatus('SoundCloud не ответил. Повторяем поиск…');
       await new Promise(resolve => setTimeout(resolve, 350));
       return api(url, { signal });
     });
     signal.throwIfAborted();
     const tracks = uniqueTracks(data.tracks.map(normalizeTrack));
     rememberTrackLikes(tracks);
-    view.results = uniqueTracks(append ? [...view.results, ...tracks] : tracks);
-    view.next = data.next;
+    appendTracks(view.results, tracks);
+    view.next = nextCursor(data.next, paging.seen);
   } catch (error) {
-    if (!signal.aborted) view.message = error.message;
+    if (signal.aborted) return;
+    if (append) paging.error = error.message;
+    else view.message = error.message;
   } finally {
     if (!signal.aborted) {
+      paging.pending = false;
       view.loading = false;
-      render(true);
+      render(true, append);
     }
   }
 }
@@ -243,11 +330,10 @@ function durationText(milliseconds) {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 
-function action(symbol, label, active) {
+function action(kind, label, active) {
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'track-action';
-  button.textContent = symbol;
+  button.className = 'track-action ' + kind;
   button.setAttribute('aria-label', label);
   button.title = label;
   if (active !== undefined) button.setAttribute('aria-pressed', String(active));
@@ -258,7 +344,6 @@ function updateLikeButton(button) {
   const { urn } = button.dataset;
   const liked = account.connected && likes.values.get(urn) === true;
   const label = liked ? 'Убрать лайк в SoundCloud' : 'Поставить лайк в SoundCloud';
-  button.textContent = liked ? '♥' : '♡';
   button.setAttribute('aria-label', label);
   button.setAttribute('aria-pressed', String(liked));
   button.title = button.dataset.private === 'true' ? 'Приватный трек SoundCloud' : label;
@@ -312,7 +397,7 @@ async function setTrackLike(track) {
   }
 }
 
-function trackRow(track, tracks, index) {
+function trackRow(track, index) {
   const row = document.createElement('li');
   row.className = 'track';
   const play = document.createElement('button');
@@ -323,14 +408,12 @@ function trackRow(track, tracks, index) {
   const cover = document.createElement('span');
   cover.className = 'cover';
   cover.setAttribute('aria-hidden', 'true');
-  cover.textContent = '♪';
   if (track.artwork) {
     const img = document.createElement('img');
-    img.src = track.artwork;
     img.decoding = 'async';
     img.loading = 'lazy';
     img.alt = '';
-    img.addEventListener('error', () => img.remove(), { once: true });
+    setCoverImage(img, track.artwork);
     cover.append(img);
   }
   const text = document.createElement('span');
@@ -361,27 +444,26 @@ function trackRow(track, tracks, index) {
     }
     stopWave();
     playback.fromAccount = view.name === 'account' || view.name === 'discover';
-    playback.queue = [...tracks];
+    playback.queue = visibleTracks();
     playAt(index);
   };
 
   const length = document.createElement('span');
   length.className = 'duration';
   length.textContent = durationText(track.duration);
-  const like = action('♡', 'Поставить лайк в SoundCloud', false);
-  like.classList.add('track-like');
+  const like = action('track-like', 'Поставить лайк в SoundCloud', false);
   like.dataset.urn = track.urn || '';
   like.dataset.private = String(track.private);
   updateLikeButton(like);
   like.onclick = () => setTrackLike(track);
-  const more = action('+', 'Добавить в плейлист SoundCloud');
+  const more = action('track-add', 'Добавить в плейлист SoundCloud');
   more.onclick = () => openSoundCloudPlaylist(track);
   row.append(play, length, like, more);
   markPlaybackRow(play, track);
   return row;
 }
 
-function render(keepFocus = false) {
+function render(keepFocus = false, append = false) {
   const focused = keepFocus ? document.activeElement : null;
   const tracks = visibleTracks();
   const discover = view.name === 'discover';
@@ -389,14 +471,16 @@ function render(keepFocus = false) {
   const search = view.name === 'search';
   const myAccount = view.name === 'account';
   const myWave = view.name === 'wave';
+  const pageChanged = document.body.dataset.view !== view.name;
   document.body.dataset.view = view.name;
-  for (const item of document.querySelectorAll('[data-view]')) {
+  if (pageChanged) window.scrollTo(0, 0);
+  for (const item of document.querySelectorAll('.sidebar [data-view]')) {
     if (item.dataset.view === view.name) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
   }
   $('#genre-strip').hidden = !collectionsView;
   $('#genre-track-controls').hidden = !collectionsView || !tracks.length;
-  renderAccount(myAccount);
+  const activeSection = renderAccount(myAccount, append);
   for (const button of document.querySelectorAll('[data-collection]')) {
     button.setAttribute('aria-pressed', String(button.dataset.collection === view.genre));
   }
@@ -408,13 +492,14 @@ function render(keepFocus = false) {
   $('#wave-button-label').textContent = discover ? (wave ? 'Открыть волну' : 'Слушать волну')
     : !account.connected ? 'Войти в SoundCloud' : wave ? 'Обновить волну' : 'Слушать волну';
   $('#heading').textContent = discover ? 'Последние треки' : collectionsView ? 'Тренды по жанрам'
-    : search ? 'Поиск' : myAccount ? 'Мой SoundCloud' : 'Очередь волны';
+    : search ? 'Поиск' : myAccount ? account.selected?.title || activeSection || 'Мой SoundCloud' : 'Очередь волны';
+  $('.section-heading').hidden = (discover && !account.connected) || (myWave && !wave);
   const subtitle = $('#subtitle');
   subtitle.textContent = search ? view.search
-    : myAccount ? account.selected?.title || account.username || 'Библиотека аккаунта' : '';
+    : myAccount && account.connected && account.selected ? account.selected.artist || 'Плейлист SoundCloud' : '';
   subtitle.hidden = !subtitle.textContent;
 
-  const empty = listedTracks().length ? 'В этом списке нет доступных полных треков.'
+  const empty = hasNextPage() ? '' : listedTracks().length ? 'В этом списке нет доступных полных треков.'
     : collectionsView ? 'В подборке нет доступных полных треков.'
     : discover ? (account.connected ? 'История пока пуста.' : '') : 'Треки не найдены.';
   setStatus(myAccount ? (account.connected ? accountMessage() : '')
@@ -427,15 +512,17 @@ function render(keepFocus = false) {
   $('#tracks').classList.toggle('grid', search);
   $('#tracks').classList.toggle('recent', discover);
   $('#tracks').classList.toggle('genre-tracks', collectionsView);
-  $('#tracks').replaceChildren(...tracks.map((track, index) => trackRow(track, tracks, index)));
+  const list = $('#tracks');
+  if (!append) list.replaceChildren();
+  const start = list.childElementCount;
+  list.append(...tracks.slice(start).map((track, index) => trackRow(track, start + index)));
   if (collectionsView) {
     updateGenreStrip();
     updateGenreTracks();
   }
   loadVisibleLikes(tracks);
-  $('#more').hidden = !(search && view.next || myAccount && account.next);
-  $('#more').disabled = view.loading || (myAccount && account.busy);
-  if (focused?.isConnected && !focused.hidden && !focused.disabled) focused.focus();
+  syncListEnd();
+  if (focused?.isConnected && !focused.hidden && !focused.disabled) focused.focus({ preventScroll: true });
 }
 
 function updatePlaybackHighlight() {
@@ -495,6 +582,7 @@ function updateMenuLike() {
   const { urn, private: privateTrack } = trackMenu.track;
   const button = $('#menu-like');
   const liked = likes.values.get(urn);
+  button.classList.toggle('is-liked', Boolean(liked));
   button.textContent = liked ? 'Убрать лайк' : account.connected && liked === undefined
     ? 'Лайк в SoundCloud' : 'Поставить лайк';
   button.disabled = !urn || privateTrack || likes.writing.has(urn);
@@ -806,7 +894,8 @@ $('#soundcloud-playlist-dialog form').onsubmit = async event => {
   }
 };
 
-for (const item of document.querySelectorAll('[data-view]')) {
+$('#home-brand').onclick = () => showOverview();
+for (const item of document.querySelectorAll('.sidebar [data-view]')) {
   item.onclick = () => {
     if (item.dataset.view === 'account') {
       showAccount();
@@ -841,7 +930,7 @@ document.addEventListener('DOMContentLoaded', () => {
 $('#retry').onclick = () => {
   if (view.name === 'account') loadAccountSection(account.section, account.selected);
   else if (view.name === 'discover') showOverview();
-  else if (view.name === 'search') runSearch(view.search, Boolean(view.next));
+  else if (view.name === 'search') runSearch(view.search);
   else showCollection(view.genre, true);
 };
 $('#history-open').onclick = () => showAccount('history', null);
@@ -857,10 +946,6 @@ document.addEventListener('keydown', event => {
   $('#query').focus();
   $('#query').select();
 });
-$('#more').onclick = () => {
-  if (view.name === 'account') loadAccountSection(account.section, account.selected, true);
-  else runSearch(view.search, true);
-};
 $('#start-wave').onclick = () => {
   if (view.name === 'discover') {
     showWave();
@@ -928,13 +1013,79 @@ function accountMessage() {
   if (account.exchanging) return 'Ответ от браузера получен. Подключаем аккаунт SoundCloud…';
   if (account.pending) return 'Войдите на странице SoundCloud в браузере. Библиотека загрузится автоматически.';
   if (!account.connected) return 'Подключите аккаунт, чтобы открыть лайки, плейлисты и историю.';
-  if (account.busy) return 'Загружаем библиотеку SoundCloud…';
-  if (account.tracks.length || account.playlists.length) return '';
+  if (account.busy || view.loading) return 'Загружаем библиотеку SoundCloud…';
+  if (account.tracks.some(isFullTrack) || account.playlists.length || hasNextPage()) return '';
   return account.section === playlistGridSection ? 'Здесь пока нет плейлистов.' : 'На этой странице нет доступных полных треков.';
 }
 
-function renderAccount(shown) {
+function clearProfile() {
+  account.profileRequest?.abort();
+  account.profileRequest = null;
+  account.username = '';
+  account.avatar = '';
+  renderProfile();
+}
+
+async function loadProfile() {
+  if (!account.connected || account.profileRequest || account.username) return;
+  const request = new AbortController();
+  account.profileRequest = request;
+  try {
+    const profile = await api('/api/profile', { signal: request.signal });
+    if (request.signal.aborted || !account.connected) return;
+    account.username = profile.username || '';
+    account.avatar = coverUrl(profile.avatar_url) || '';
+    renderProfile();
+  } catch {
+    // A missing profile must never block the library. Retry on the next visit.
+  } finally {
+    if (account.profileRequest === request) account.profileRequest = null;
+  }
+}
+
+function renderProfile() {
+  const name = account.connected ? account.username : '';
+  const label = name || (account.connected ? 'Мой SoundCloud' : 'Войти в SoundCloud');
+  const initial = Array.from(name)[0]?.toLocaleUpperCase() || '';
+  $('#profile-name').textContent = name || 'Мой SoundCloud';
+  $('#profile-note').textContent = name ? 'Мой SoundCloud' : account.connected ? 'Библиотека' : 'Войти в аккаунт';
+  $('.profile-button').title = label;
+  $('.profile-button').setAttribute('aria-label', name ? 'Мой SoundCloud, ' + name : label);
+  $('#profile-initial').textContent = initial;
+  $('#profile-avatar .glyph').hidden = Boolean(initial);
+  $('#settings-username').textContent = name || 'soundwave';
+  $('#settings-initial').textContent = initial || 'S';
+  $('#settings-account').textContent = account.connected ? 'Мой SoundCloud' : 'Войти в аккаунт';
+
+  const src = account.connected ? account.avatar : '';
+  for (const host of [$('#profile-avatar'), $('#settings-avatar')]) {
+    if (host.dataset.avatar === src) continue;
+    host.dataset.avatar = src;
+    host.querySelector('img')?.remove();
+    if (!src) continue;
+    const photo = new Image();
+    photo.className = 'account-avatar';
+    photo.alt = '';
+    photo.hidden = true;
+    photo.decoding = 'async';
+    photo.addEventListener('load', () => { photo.hidden = false; }, { once: true });
+    host.append(photo);
+    setCoverImage(photo, src);
+  }
+}
+
+function renderAccount(shown, append = false) {
+  renderProfile();
   $('#account-pane').hidden = !shown;
+  $('#disconnect').hidden = !shown || !account.connected || Boolean(account.selected);
+  $('#account-back').hidden = !shown || !account.selected;
+  let sectionName = '';
+  for (const button of document.querySelectorAll('[data-account-section]')) {
+    const active = shown && account.connected && button.dataset.accountSection ===
+      (account.selected ? playlistGridSection : account.section);
+    button.setAttribute('aria-pressed', String(active));
+    if (active) sectionName = button.getAttribute('aria-label');
+  }
   if (!shown) return;
   $('#signin-card').hidden = account.connected;
   $('#signin-heading').textContent = account.exchanging ? 'Завершаем вход'
@@ -951,16 +1102,9 @@ function renderAccount(shown) {
     $('#login-link').hidden = true;
     $('#login-link').value = '';
   }
-  $('#disconnect').hidden = !account.connected;
-  $('#disconnect').disabled = account.busy;
-  $('#account-sections').hidden = !account.connected;
-  $('#account-back').hidden = !account.selected;
-  for (const button of document.querySelectorAll('[data-account-section]')) {
-    const active = button.dataset.accountSection === account.section ||
-      (button.dataset.accountSection === playlistGridSection && Boolean(account.selected));
-    button.setAttribute('aria-pressed', String(active));
-  }
-  renderAccountPlaylistGrid();
+  $('#disconnect').disabled = account.busy || view.loading;
+  renderAccountPlaylistGrid(append);
+  return sectionName;
 }
 
 async function accountState() {
@@ -979,12 +1123,15 @@ async function accountState() {
       resetPlaylistLibrary();
     }
     account.connected = data.connected;
+    if (changed) clearProfile();
     account.error = data.error || '';
     if (account.connected && wasPending) {
       showAccount();
       return;
     }
     if (changed && view.name === 'discover') showOverview();
+    else if (changed && view.name !== 'account' && view.name !== 'wave') renderAccount(false);
+    if (changed && account.connected) loadProfile();
     if (account.pending) accountPoll = setTimeout(accountState, 700);
   } catch (error) {
     account.error = error.message;
@@ -1003,53 +1150,53 @@ function showAccount(section = account.section, playlist = account.selected) {
   view.name = 'account';
   view.loading = false;
   if (!account.connected) {
+    account.section = section;
+    account.selected = null;
     beginTask();
     render();
     return;
   }
   loadAccountSection(section, playlist);
-  if (account.username || account.profilePending) return;
-  account.profilePending = true;
-  api('/api/profile').then(profile => {
-    if (!account.connected) return;
-    account.username = profile.username || '';
-    if (view.name === 'account') render();
-  }).catch(() => {}).finally(() => { account.profilePending = false; });
+  loadProfile();
 }
 
 async function loadAccountSection(section, playlist = null, append = false) {
   if (!account.connected) return;
-  const signal = beginTask();
+  const signal = append ? view.task.signal : beginTask();
   const next = append ? account.next : null;
   account.section = section;
   account.selected = playlist;
   account.error = '';
-  account.busy = true;
+  view.loading = !append;
   if (!append) {
+    window.scrollTo(0, 0);
     account.next = null;
     account.tracks = [];
     account.playlists = [];
+    render();
   }
-  render();
   try {
     const data = section === playlistGridSection ? await readPlaylistGrid(signal, append)
       : await libraryPage(playlist ? 'playlist' : section, signal, playlist?.urn, next);
     signal.throwIfAborted();
     if (section === playlistGridSection) {
       account.playlists = data.playlists;
-      account.error = data.error || '';
+      account.next = data.next;
+      if (data.error && data.next) paging.error = data.error;
+      else account.error = data.error || '';
     } else {
       const tracks = uniqueTracks(data.tracks.map(normalizeTrack));
       rememberTrackLikes(tracks, section === 'likes' && !playlist);
-      account.tracks = uniqueTracks(append ? [...account.tracks, ...tracks] : tracks);
+      appendTracks(account.tracks, tracks);
+      account.next = nextCursor(data.next, paging.seen);
     }
-    account.next = data.next;
   } catch (error) {
     if (!signal.aborted) {
-      account.error = error.message;
+      if (append && error.status !== 401) paging.error = error.message;
+      else account.error = error.message;
       if (error.status === 401) {
         account.connected = false;
-        account.username = '';
+        clearProfile();
         account.tracks = [];
         account.playlists = [];
         account.selected = null;
@@ -1061,8 +1208,9 @@ async function loadAccountSection(section, playlist = null, append = false) {
     }
   } finally {
     if (!signal.aborted) {
-      account.busy = false;
-      render(true);
+      paging.pending = false;
+      view.loading = false;
+      render(true, append && account.connected);
     }
   }
 }
@@ -1109,6 +1257,7 @@ async function disconnectAccount() {
       connected: false, pending: false, exchanging: false, username: '', selected: null, tracks: [], playlists: [],
       next: null, loginUrl: '', error: data.revoked ? '' : 'Локальная сессия закрыта. Не удалось подтвердить отзыв доступа в SoundCloud.',
     });
+    clearProfile();
     $('#copy-login').textContent = 'Скопировать ссылку';
     cache.clear();
     likes = newLikesState();
@@ -1140,7 +1289,7 @@ for (const button of document.querySelectorAll('[data-account-section]')) {
   button.onclick = () => {
     const section = button.dataset.accountSection;
     if (section === playlistGridSection) playlistPages.clear();
-    loadAccountSection(section);
+    showAccount(section, null);
   };
 }
 $('#account-back').onclick = () => loadAccountSection(playlistGridSection);
