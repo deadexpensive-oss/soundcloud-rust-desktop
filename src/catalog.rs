@@ -18,6 +18,8 @@ use crate::{
 };
 
 mod authorization;
+mod discovery;
+use discovery::{Discover, Follow};
 mod network;
 mod playback;
 pub(crate) use network::MediaRoute;
@@ -47,12 +49,14 @@ enum Route {
     Stream(StreamRequest),
     Resolve(StreamRequest),
     EditPlaylist(PlaylistEdit),
+    Follow(Follow),
     SetTrackLike { id: u64, liked: bool },
     Resource { url: Url, kind: Resource },
 }
 
 #[derive(Clone, Copy)]
 enum Resource {
+    Discover(Discover),
     Search,
     Trending,
     Related,
@@ -275,6 +279,19 @@ impl Api {
                 reply(responder, 200, json!({ "pending": false }));
             }
             Route::Disconnect => self.disconnect(responder),
+            Route::Follow(change) => {
+                if self.account.is_none() {
+                    fail(responder, 401, "Войдите в аккаунт SoundCloud.");
+                    return;
+                }
+                match self.set_following(change) {
+                    Ok(body) => reply(responder, 200, body),
+                    Err(error) => {
+                        let (code, message) = describe_error(&error);
+                        fail(responder, code, message);
+                    }
+                }
+            }
             Route::SetTrackLike { id, liked } => {
                 if self.account.is_none() {
                     fail(responder, 401, "Войдите в аккаунт SoundCloud.");
@@ -358,10 +375,11 @@ impl Api {
                 }
             }
             Route::Resource { url, kind } => {
-                let account_required = !matches!(
-                    kind,
-                    Resource::Search | Resource::Trending | Resource::Related
-                );
+                let account_required = match kind {
+                    Resource::Search | Resource::Trending | Resource::Related => false,
+                    Resource::Discover(request) => request.needs_account(),
+                    _ => true,
+                };
                 if account_required && self.account.is_none() {
                     fail(responder, 401, "Войдите в аккаунт SoundCloud.");
                     return;
@@ -448,6 +466,19 @@ impl Api {
 
     fn get_resource(&mut self, url: &Url, kind: Resource) -> Result<Value, ureq::Error> {
         let result = match self.authenticated(|api, header| api.get_json(url, header)) {
+            Err(ureq::Error::StatusCode(404))
+                if matches!(kind, Resource::Discover(Discover::Following)) =>
+            {
+                return Ok(json!({ "following": false }));
+            }
+            // Some accounts have access to followed tracks but not to the activity feed.
+            // An empty feed lets the home page use that alternative. Keep auth,
+            // network and rate limit failures visible and retryable.
+            Err(ureq::Error::StatusCode(400 | 403 | 404))
+                if matches!(kind, Resource::Discover(Discover::Feed)) =>
+            {
+                return Ok(json!({ "tracks": [], "playlists": [] }));
+            }
             Err(ureq::Error::StatusCode(403 | 404)) if matches!(kind, Resource::Related) => {
                 return Ok(json!({ "tracks": [], "next": null }));
             }
@@ -456,6 +487,9 @@ impl Api {
             }
             result => result?,
         };
+        if let Resource::Discover(request) = kind {
+            return Ok(request.response(url, &result));
+        }
         if matches!(kind, Resource::Profile) {
             return Ok(player_profile(&result));
         }
@@ -494,11 +528,6 @@ impl Api {
         let items: Vec<_> = collection(items)
             .filter_map(|item| match kind {
                 Resource::Playlists => playlist(item),
-                Resource::Search => {
-                    let mut normalized = track(item)?;
-                    normalized["liked"] = item.get("user_favorite").cloned().unwrap_or(Value::Null);
-                    Some(normalized)
-                }
                 _ => track(item),
             })
             .collect();
@@ -666,6 +695,12 @@ fn track(value: &Value) -> Option<Value> {
         "urn": item.get("urn"),
         "title": item.get("title")?.as_str()?,
         "artist": item.pointer("/user/username").and_then(Value::as_str),
+        "artistInfo": item.get("user").and_then(discovery::artist),
+        "artist_urn": item.get("user_urn"),
+        "likes": item.get("favoritings_count").or_else(|| item.get("likes_count")).and_then(Value::as_u64),
+        "plays": item.get("playback_count").and_then(Value::as_u64),
+        "date": discovery::release_date(item),
+        "liked": item.get("user_favorite").and_then(Value::as_bool),
         "artist_url": item.pointer("/user/permalink_url").and_then(Value::as_str),
         "artwork": item.get("artwork_url"),
         "duration": item.get("duration"),
@@ -694,6 +729,7 @@ fn playlist(value: &Value) -> Option<Value> {
         "artwork": artwork_url(item)
             .or_else(|| collection(item.get("tracks").unwrap_or(&Value::Null)).find_map(artwork_url)),
         "artist": item.pointer("/user/username").and_then(Value::as_str),
+        "artistInfo": item.get("user").and_then(discovery::artist),
         "date": item.get("liked_at").and_then(Value::as_str)
             .or_else(|| item.get("created_at").and_then(Value::as_str)),
     }))
@@ -702,8 +738,15 @@ fn playlist(value: &Value) -> Option<Value> {
 // Only pass the public display fields to the player. A private profile response
 // also contains fields that should never reach the WebView.
 fn player_profile(user: &Value) -> Value {
-    let avatar = user
-        .get("avatar_url")
+    let avatar = public_image(user.get("avatar_url"));
+    json!({
+        "username": user.get("username").and_then(Value::as_str),
+        "avatar_url": avatar,
+    })
+}
+
+fn public_image(image: Option<&Value>) -> Option<String> {
+    image
         .and_then(Value::as_str)
         .and_then(|raw| Url::parse(raw).ok())
         .filter(|url| {
@@ -720,11 +763,7 @@ fn player_profile(user: &Value) -> Value {
             url.set_query(None);
             url.set_fragment(None);
             url.to_string()
-        });
-    json!({
-        "username": user.get("username").and_then(Value::as_str),
-        "avatar_url": avatar,
-    })
+        })
 }
 
 fn artwork_url(value: &Value) -> Option<&str> {
@@ -746,6 +785,7 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
     let path = request.uri().path();
     if request.method() == "POST" {
         return match path {
+            "/api/artist-follow" => Follow::parse(request.body()),
             "/api/login" => Some(Route::Login),
             "/api/cancel-login" => Some(Route::CancelLogin),
             "/api/disconnect" => Some(Route::Disconnect),
@@ -785,6 +825,7 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
             )?))
         }
         "/api/resolve" => return Some(Route::Resolve(StreamRequest::new(param("url")?, None, 0)?)),
+        "/api/explore" => Discover::route(param("kind")?, param("urn"), param("q"))?,
         "/api/catalog" => ("/tracks".to_owned(), Resource::Search),
         "/api/trending" => {
             let genre = param("genre")?;
@@ -877,7 +918,9 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         _ => return None,
     };
     let mut url = Url::parse(&format!("{API}{path}")).ok()?;
-    if !matches!(
+    if let Resource::Discover(request) = kind {
+        request.configure(&mut url, param("q"));
+    } else if !matches!(
         kind,
         Resource::Profile | Resource::LikeStates | Resource::SystemPlaylistTracks
     ) && !path.ends_with("/recently-played/tracks")

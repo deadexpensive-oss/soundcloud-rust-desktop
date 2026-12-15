@@ -33,6 +33,7 @@ async function showOverview() {
     }
   }
   await playlists;
+  if (!signal.aborted && account.connected) discovery.start(home);
 }
 
 async function loadOverviewPlaylists(home) {
@@ -89,12 +90,16 @@ function playlistTile(list, { square = false } = {}) {
   addPlaylistArtwork(cover, artwork);
   const title = document.createElement('strong');
   title.textContent = list.title;
-  const detail = document.createElement('span');
-  detail.className = 'shelf-detail';
-  detail.textContent = list.artist || (list.section === 'playlists' ? 'Мой плейлист' : 'Сохранённый плейлист');
-  button.append(cover, title, detail);
+  const owner = list.artist || (list.section === 'playlists' ? 'Мой плейлист' : 'Сохранённый плейлист');
+  const detail = discovery.byline(owner, list.artistInfo);
+  detail.classList.add('shelf-detail');
+  button.append(cover, title);
   button.onclick = () => showAccount(list.section, list);
   row.append(button);
+  if (detail.matches('button')) {
+    row.className = 'with-owner';
+    row.append(detail);
+  } else button.append(detail);
   return row;
 }
 

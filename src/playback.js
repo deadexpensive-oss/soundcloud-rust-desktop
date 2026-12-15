@@ -213,7 +213,11 @@ function updateQueueButtons() {
 
 function showPlayingTrack(track) {
   $('#playing-title').textContent = track.title;
-  $('#playing-artist').textContent = track.artist;
+  const artistButton = $('#playing-artist');
+  artistButton.textContent = track.artist;
+  artistButton.disabled = !track.artistInfo;
+  artistButton.title = track.artistInfo ? 'Открыть профиль ' + track.artist : track.artist;
+  artistButton.onclick = track.artistInfo ? () => discovery.openArtist(track.artistInfo) : null;
   const artwork = $('#playing-artwork');
   artwork.hidden = !track.artwork;
   if (track.artwork) setCoverImage(artwork, track.artwork, () => { artwork.hidden = true; });
@@ -256,19 +260,24 @@ function previousTrack() { return advancePlayback(-1); }
 function nextTrack() { return advancePlayback(); }
 
 function enqueueTrack(track) {
+  enqueueTracks([track]);
+}
+
+function enqueueTracks(tracks) {
+  if (!tracks.length) return;
   const shuffled = playback.shuffle ? playbackOrder() : null;
-  const queued = { ...track };
+  const queued = tracks.map(track => ({ ...track }));
   if (shuffled) {
     const position = shuffled.indexOf(playback.queue[playback.index]);
-    shuffled.splice(position + 1, 0, queued);
+    shuffled.splice(position + 1, 0, ...queued);
   }
-  playback.queue.splice(playback.index + 1, 0, queued);
-  playback.fromAccount ||= track.private;
+  playback.queue.splice(playback.index + 1, 0, ...queued);
+  playback.fromAccount ||= tracks.some(track => track.private);
   if (playback.index < 0) {
     playback.index = 0;
     playbackStatus('');
     $('#toggle-play').disabled = false;
-    showPlayingTrack(queued);
+    showPlayingTrack(queued[0]);
   } else {
     updateQueueButtons();
     if (view.name === 'wave') render(true);
@@ -437,7 +446,9 @@ async function playAt(index, { resume = 0, retries = 0, failures = 0, skippedSta
     showPlayingTrack(track);
     const stream = await request;
     signal.throwIfAborted();
-    if (Array.isArray(stream.tracks)) {
+    // Only an unresolved link can expand into a playlist. A track identified
+    // by its SoundCloud URN must not replace the queue on a malformed reply.
+    if (!track.urn && Array.isArray(stream?.tracks)) {
       const tracks = uniqueTracks(stream.tracks.map(normalizeTrack)).filter(isFullTrack);
       if (!tracks.length) {
         await recoverPlayback(signal, 'В плейлисте нет доступных полных треков.', { retry: false, skip: true });
@@ -452,6 +463,9 @@ async function playAt(index, { resume = 0, retries = 0, failures = 0, skippedSta
       return;
     }
 
+    if (typeof stream?.url !== 'string' || !stream.url) {
+      throw new Error('SoundCloud не вернул адрес потока трека.');
+    }
     audio.open(stream.url, resume, track);
     playback.ready = true;
     $('#toggle-play').disabled = false;

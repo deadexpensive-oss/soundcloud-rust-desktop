@@ -1,9 +1,9 @@
-#define AppVersion "0.12.11"
+#define AppVersion "0.12.12"
 #define ProjectUrl "https://github.com/deadexpensive-oss/soundcloud-rust-desktop"
 #define PayloadName "soundwave-" + AppVersion + "-Windows-x64.zip"
 #define PayloadUrl ProjectUrl + "/releases/download/v" + AppVersion + "/" + PayloadName
-#define PayloadSha256 "3236fbf50ac5ef013ecf9cd8b1a691b6ee5ee261c4ac0efd5b28f3a225725cff"
-#define PayloadExtractedSize "3551601"
+#define PayloadSha256 "a1cbd361e4e6849dc736d6c382224cec072b609e68045a82aa9a5283deb3d625"
+#define PayloadExtractedSize "3632633"
 
 [Setup]
 AppId={{BA32C3C4-1253-4930-B712-A4A5E204724C}

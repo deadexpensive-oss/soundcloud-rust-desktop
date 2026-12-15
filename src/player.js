@@ -94,6 +94,11 @@ function normalizeTrack(raw) {
     private: raw.private === true || new URL(url).searchParams.has('secret_token'),
     title: raw.title,
     artist: String(raw.artist || raw.user?.username || 'SoundCloud'),
+    artistInfo: discovery.person(raw.artistInfo || { urn: raw.artist_urn || raw.user?.urn,
+      name: raw.artist || raw.user?.username, avatar: raw.user?.avatar_url, followers: raw.user?.followers_count }),
+    likes: raw.likes ?? raw.favoritings_count ?? null,
+    plays: raw.plays ?? raw.playback_count ?? null,
+    date: raw.date || raw.release_date || raw.created_at || '',
     artistUrl: /^https:\/\/soundcloud\.com\/[A-Za-z0-9_-]+\/?$/.test(artistUrl) ? artistUrl : null,
     artwork: coverUrl(raw.artwork || raw.artwork_url || raw.user?.avatar_url),
     duration: Number.isFinite(raw.duration) && raw.duration > 0 ? raw.duration : null,
@@ -149,13 +154,13 @@ function syncListEnd() {
   listEnd.hidden = !available;
   $('#page-retry').hidden = !paging.error;
   $('#page-status').textContent = paging.error || (paging.pending ? 'Загружаем…' : '');
-  if (available && !paging.pending && !paging.error && !document.hidden && !$('dialog[open]')) {
+  if (available && !discovery.active && !paging.pending && !paging.error && !document.hidden && !$('dialog[open]')) {
     pageObserver.observe(listEnd);
   }
 }
 
 function loadNextPage() {
-  if (!hasNextPage() || paging.pending || document.hidden || $('dialog[open]')) return;
+  if (discovery.active || !hasNextPage() || paging.pending || document.hidden || $('dialog[open]')) return;
   if (view.loading || (view.name === 'account' && account.busy)) return;
   paging.pending = true;
   paging.error = '';
@@ -181,6 +186,7 @@ function appendTracks(list, tracks) {
 }
 
 function beginTask() {
+  discovery.reset();
   view.task?.abort();
   pageObserver.disconnect();
   paging.seen.clear();
@@ -383,7 +389,14 @@ async function setTrackLike(track) {
     state.values.set(urn, result.liked);
     if (view.name === 'account' && account.section === 'likes' && !account.selected) {
       if (!result.liked) account.tracks = account.tracks.filter(item => item.urn !== urn);
-      loadAccountSection('likes');
+      if (discovery.active) {
+        // Keep the underlying list current without closing the artist or
+        // jumping back to the first page of a long library.
+        if (result.liked && !account.tracks.some(item => item.urn === urn)) {
+          account.tracks.unshift({ ...track, liked: true });
+        }
+        render(true);
+      } else loadAccountSection('likes');
     }
   } catch (error) {
     if (likes === state) {
@@ -397,13 +410,25 @@ async function setTrackLike(track) {
   }
 }
 
-function trackRow(track, index) {
+const rowTracks = new WeakMap();
+
+function trackRow(track, index, { queue, rank, metric } = {}) {
   const row = document.createElement('li');
   row.className = 'track';
   const play = document.createElement('button');
   play.className = 'track-play';
   play.type = 'button';
   play.title = 'Воспроизвести ' + track.title;
+  play.setAttribute('aria-label', play.title + ', ' + track.artist);
+  rowTracks.set(play, track);
+  const main = document.createElement('div');
+  main.className = 'track-main';
+  if (rank) {
+    const number = document.createElement('span');
+    number.className = 'track-rank';
+    number.textContent = rank;
+    row.append(number);
+  }
 
   const cover = document.createElement('span');
   cover.className = 'cover';
@@ -420,11 +445,10 @@ function trackRow(track, index) {
   text.className = 'track-text';
   const title = document.createElement('strong');
   title.textContent = track.title;
-  const artist = document.createElement('span');
-  artist.className = 'artist';
-  artist.textContent = track.artist;
+  const artist = discovery.byline(metric || track.artist, metric ? null : track.artistInfo);
+  artist.classList.add('artist');
   text.append(title, artist);
-  play.append(cover, text);
+  main.append(play, cover, text);
   play.setAttribute('aria-haspopup', 'menu');
   row.oncontextmenu = event => {
     event.preventDefault();
@@ -438,6 +462,10 @@ function trackRow(track, index) {
     openTrackMenu(track, play, bounds.left, bounds.bottom);
   };
   play.onclick = () => {
+    if (queue) {
+      discovery.play(queue, index);
+      return;
+    }
     if (view.name === 'wave') {
       playAt(playback.queue.indexOf(track));
       return;
@@ -458,7 +486,7 @@ function trackRow(track, index) {
   like.onclick = () => setTrackLike(track);
   const more = action('track-add', 'Добавить в плейлист SoundCloud');
   more.onclick = () => openSoundCloudPlaylist(track);
-  row.append(play, length, like, more);
+  row.append(main, length, like, more);
   markPlaybackRow(play, track);
   return row;
 }
@@ -497,6 +525,9 @@ function render(keepFocus = false, append = false) {
   const subtitle = $('#subtitle');
   subtitle.textContent = search ? view.search
     : myAccount && account.connected && account.selected ? account.selected.artist || 'Плейлист SoundCloud' : '';
+  if (myAccount && account.connected && account.selected?.artistInfo) {
+    subtitle.replaceChildren(discovery.byline(subtitle.textContent, account.selected.artistInfo));
+  }
   subtitle.hidden = !subtitle.textContent;
 
   const empty = hasNextPage() ? '' : listedTracks().length ? 'В этом списке нет доступных полных треков.'
@@ -526,17 +557,16 @@ function render(keepFocus = false, append = false) {
 }
 
 function updatePlaybackHighlight() {
-  const tracks = visibleTracks();
-  document.querySelectorAll('.track-play').forEach((button, index) => {
-    markPlaybackRow(button, tracks[index]);
+  document.querySelectorAll('.track-play, .song-card').forEach(button => {
+    markPlaybackRow(button, rowTracks.get(button));
   });
 }
 
 function markPlaybackRow(button, track) {
   const selected = playback.queue[playback.index];
-  const active = Boolean(selected && (view.name === 'wave' ? track === selected : track?.url === selected.url));
+  const active = Boolean(selected && (view.name === 'wave' && button.closest('#tracks') ? track === selected : track?.url === selected.url));
   button.setAttribute('aria-current', String(active));
-  const row = button.closest('.track');
+  const row = button.closest('.track, .music-card');
   if (active) row.dataset.playback = playback.ready && !audio.paused && !audio.ended ? 'playing' : 'paused';
   else delete row.dataset.playback;
 }
@@ -590,7 +620,7 @@ function updateMenuLike() {
 
 function openTrackMenu(track, trigger, x, y) {
   closeTrackMenu();
-  const playlist = view.name === 'account' && account.section === 'playlists' && track.urn &&
+  const playlist = !discovery.active && view.name === 'account' && account.section === 'playlists' && track.urn &&
     account.tracks.some(item => item.urn === track.urn) ? account.selected : null;
   trackMenu = { track, trigger, playlist, controller: new AbortController(), lists: [], next: null, loaded: false, loading: false, error: '' };
   $('#menu-remove').hidden = !playlist || !track.urn;
@@ -764,7 +794,7 @@ async function changePlaylistFromMenu(track, playlist, remove = false) {
   playlistResult('Сохраняем в SoundCloud…');
   try {
     const result = await editPlaylistTrack(track, { playlist: playlist.urn, ...(remove ? { remove } : {}) });
-    if (view.name === 'account' && account.selected?.urn === playlist.urn) {
+    if (!discovery.active && view.name === 'account' && account.selected?.urn === playlist.urn) {
       await loadAccountSection(account.section, account.selected);
     }
     const name = '«' + playlist.title + '»';
@@ -879,7 +909,7 @@ $('#soundcloud-playlist-dialog form').onsubmit = async event => {
     signal.throwIfAborted();
     dialog.close();
     if (result.added && isNew) playlistPages.delete('playlists');
-    if (result.added && view.name === 'account' && (account.selected?.urn === option.value ||
+    if (result.added && !discovery.active && view.name === 'account' && (account.selected?.urn === option.value ||
         (isNew && account.section === playlistGridSection))) {
       loadAccountSection(account.section, account.selected);
     }
@@ -1019,6 +1049,7 @@ function accountMessage() {
 }
 
 function clearProfile() {
+  discovery.clearAccount();
   account.profileRequest?.abort();
   account.profileRequest = null;
   account.username = '';
@@ -1294,6 +1325,7 @@ for (const button of document.querySelectorAll('[data-account-section]')) {
 }
 $('#account-back').onclick = () => loadAccountSection(playlistGridSection);
 
+discovery.init();
 render();
 accountState().then(() => {
   if (view.name === 'discover' && !view.task) showOverview();

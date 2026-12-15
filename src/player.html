@@ -7,6 +7,7 @@
   <meta name="soundwave-artwork" content="__SOUNDWAVE_COVERS__">
   <title>soundwave</title>
   <link rel="stylesheet" href="/player.css">
+  <link rel="stylesheet" href="/explore.css">
   <link rel="stylesheet" href="/settings.css">
   <script defer src="/discord.js"></script>
   <script defer src="/windows-audio.js"></script>
@@ -14,6 +15,7 @@
   <script defer src="/wave.js"></script>
   <script defer src="/overview.js"></script>
   <script defer src="/playlist-library.js"></script>
+  <script defer src="/explore.js"></script>
   <script defer src="/player.js"></script>
   <script defer src="/settings.js"></script>
   <script defer src="/updates.js"></script>
@@ -64,6 +66,27 @@
         </div>
         <button type="submit" class="secondary search-submit">Найти</button>
       </form>
+      <section id="detail-page" aria-labelledby="detail-title" hidden>
+        <div class="detail-hero">
+          <div class="detail-art" aria-hidden="true"></div>
+          <button type="button" class="secondary" id="detail-back" aria-label="Назад" title="Назад (Alt + ←)"><span class="glyph g-back" aria-hidden="true"></span></button>
+          <div class="detail-caption">
+            <h1 id="detail-title"></h1>
+            <p id="detail-info"></p>
+          </div>
+        </div>
+        <div class="detail-actions">
+          <button type="button" class="accent" id="detail-play"><span class="glyph g-play" aria-hidden="true"></span>Слушать</button>
+          <button type="button" class="secondary" id="detail-queue"><span class="glyph g-playlist" aria-hidden="true"></span>В очередь</button>
+          <button type="button" class="secondary" id="artist-follow"><span class="glyph g-heart" aria-hidden="true"></span><span id="follow-label">Подписаться</span></button>
+        </div>
+        <p id="detail-notice" role="status" hidden></p>
+        <section id="popular" class="music-section"></section>
+        <section id="albums" class="music-section"></section>
+        <section id="reposts" class="music-section"></section>
+        <section id="similar-artists" class="music-section"></section>
+        <div id="detail-end" hidden></div>
+      </section>
       <section id="wave-feature" class="feature" aria-labelledby="feature-title" hidden>
         <canvas id="wave-halftone" width="510" height="255" aria-hidden="true"></canvas>
         <div class="feature-copy">
@@ -138,6 +161,12 @@
         <span id="page-status" role="status"></span>
         <button id="page-retry" class="secondary" type="button" hidden>Повторить загрузку</button>
       </div>
+      <div id="home-more" hidden>
+        <section id="releases" class="music-section"></section>
+        <section id="recommendations" class="music-section"></section>
+        <section id="charts" class="music-section"></section>
+        <section id="suggested-playlists" class="music-section"></section>
+      </div>
     </main>
   </div>
   <footer id="now-playing" hidden>
@@ -152,7 +181,7 @@
         <div class="playing-meta">
           <strong id="playing-title"></strong>
           <div class="playing-credit">
-            <span id="playing-artist"></span>
+            <button type="button" id="playing-artist"></button>
             <a id="track-source" href="https://soundcloud.com/" target="_blank" rel="noopener noreferrer" aria-label="Открыть источник на SoundCloud">
               <img src="/soundcloud-source.png" alt="SoundCloud">
             </a>

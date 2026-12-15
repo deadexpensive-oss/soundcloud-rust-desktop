@@ -156,6 +156,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 "/ui/skip-forward-fill.svg" => player_icon!("skip-forward-fill"),
                 "/ui/waveform-fill.svg" => player_icon!("waveform-fill"),
                 "/ui/heart-fill.svg" => player_icon!("heart-fill"),
+                "/explore.css" => (
+                    "text/css; charset=utf-8",
+                    include_bytes!("explore.css").as_slice(),
+                ),
+                "/explore.js" => (
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("explore.js").as_slice(),
+                ),
                 "/settings.css" => (
                     "text/css; charset=utf-8",
                     include_bytes!("settings.css").as_slice(),

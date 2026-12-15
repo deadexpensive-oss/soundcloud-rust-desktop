@@ -10,7 +10,15 @@ const streamPath = new RegExp(
   '^/tracks/' + track + '/streams/(?:[A-Za-z0-9_:-]{1,128}/){0,4}[A-Za-z0-9_:-]{1,128}$',
 );
 const trackUrn = new RegExp('^soundcloud:tracks:' + id + '$');
+const artist = '/users/soundcloud:users:' + id;
+const artistTracks = new RegExp('^' + artist + '/tracks$');
+const artistAlbums = new RegExp('^' + artist + '/playlists$');
+const follow = new RegExp('^/me/followings/soundcloud:users:' + id + '$');
 const readable = [
+  /^\/me\/feed$/,
+  /^\/playlists$/,
+  follow,
+  new RegExp('^' + artist + '(?:/(?:tracks|playlists|related|reposts/tracks))?$'),
   /^\/me(?:\/(?:tracks|playlists|likes\/(?:tracks|playlists|system-playlists)|recently-played\/tracks|followings\/tracks))?$/,
   new RegExp('^/tracks(?:/' + track + '(?:/related|/streams)?)?$'),
   new RegExp('^/playlists/' + playlist + '(?:/tracks)?$'),
@@ -76,17 +84,20 @@ function validQuery(path, search) {
     if (keys.has(key) || !value || value.length > 2048 || /\p{Cc}/u.test(value)) return false;
     keys.add(key);
     const valid = {
-      limit: () => /^([1-9]|[12][0-9]|30)$/.test(value),
+      limit: () => /^([1-9]|[12][0-9]|30)$/.test(value) ||
+        (value === '100' && artistTracks.test(path)) || (value === '50' && artistAlbums.test(path)),
       offset: () => /^[0-9]{1,10}$/.test(value),
       cursor: () => true,
-      q: () => path === '/tracks' && [...value].length <= 160,
+      q: () => (path === '/tracks' && [...value].length <= 160) ||
+        (path === '/playlists' && [...value].length <= 120),
       urns: () =>
         path === '/tracks' && value.split(',').length <= 30 &&
         value.split(',').every((t) => trackUrn.test(t)),
       access: () =>
         value === 'playable' || (playlistPath.test(path) && value === 'playable,preview,blocked'),
       show_tracks: () =>
-        path === '/me/playlists' ? value === 'false' : playlistPath.test(path) && value === 'true',
+        (path === '/me/playlists' || path === '/playlists' || artistAlbums.test(path))
+          ? value === 'false' : playlistPath.test(path) && value === 'true',
       linked_partitioning: () => value === 'true',
       secret_token: () => /^\/(?:tracks|playlists)\//.test(path) && value.length <= 256,
       url: () => path === '/resolve' && isPermalink(value),
@@ -94,6 +105,8 @@ function validQuery(path, search) {
     if (!Object.hasOwn(valid, key) || !valid[key]()) return false;
   }
   if (path === '/tracks') return keys.has('q') !== keys.has('urns');
+  if (path === '/playlists') return keys.has('q') && keys.has('show_tracks');
+  if (follow.test(path)) return keys.size === 0;
   if (path === '/resolve') return keys.size === 1 && keys.has('url');
   return true;
 }
@@ -137,6 +150,7 @@ function catalogRequest(data, authorization) {
       payload = JSON.stringify(body);
     } else if (
       body != null || !((['POST', 'DELETE'].includes(method) && likes.test(path)) ||
+        (['PUT', 'DELETE'].includes(method) && follow.test(path)) ||
         (method === 'POST' && path === '/disconnect'))
     ) return null;
   }
