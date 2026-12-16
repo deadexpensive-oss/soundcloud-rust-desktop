@@ -117,3 +117,5 @@ cargo build --release --locked
 Исходный код распространяется по [лицензии MIT](LICENSE).
 
 [Логотип SoundCloud](https://developers.soundcloud.com/docs/api/buttons-logos#assets-for-attributing-soundcloud-users-and-data) используется для указания источника аудио.
+
+[Поддерживание донатом](https://donatepay.ru/don/dead_exp)
