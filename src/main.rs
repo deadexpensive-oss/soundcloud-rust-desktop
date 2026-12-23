@@ -6,6 +6,8 @@
 #[cfg(windows)]
 mod account;
 #[cfg(windows)]
+mod app_icons;
+#[cfg(windows)]
 mod audio;
 #[cfg(windows)]
 mod catalog;
@@ -13,6 +15,8 @@ mod catalog;
 mod desktop;
 #[cfg(windows)]
 mod discord;
+#[cfg(windows)]
+mod links;
 #[cfg(windows)]
 mod update;
 

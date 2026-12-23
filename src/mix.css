@@ -1,0 +1,49 @@
+#mix {
+  border-top: 1px solid #252525;
+  margin-top: 16px;
+  padding-top: 8px;
+}
+#mix-hint, #mix-pair-info { margin: 0 0 10px; }
+#mix-fields { padding-top: 8px; }
+#mix select {
+  font: inherit;
+  color: inherit;
+  background: #181818;
+  border: 1px solid #333;
+  border-radius: 9px;
+  padding: 8px;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+#mix-scope { display: block; width: 100%; margin: 6px 0; }
+#mix-music { background: var(--control); border-radius: 12px; padding: 10px 12px; }
+#mix-notes { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+#mix-notes span { color: #ddd; overflow-wrap: anywhere; font-weight: 650; }
+#mix-bars-info { margin: 4px 0 8px; }
+#mix-presets, #mix-measures { display: flex; flex-wrap: wrap; gap: 5px; }
+#mix-presets { margin-block: 12px 8px; }
+#mix-measures button { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#mix-measures button:disabled { opacity: .48; }
+#mix-presets button, #mix-measures button {
+  flex: 1;
+  padding: 7px;
+  text-align: center;
+  border: none;
+  color: #bfbfbf;
+  background: #181818;
+  border-radius: 10px;
+}
+:is(#mix-presets, #mix-measures) button:enabled:hover { color: white; background: #252525; }
+:is(#mix-presets, #mix-measures) button[aria-pressed="true"] { color: #101010; background: #fafafa; }
+#mix-graph { width: 100%; height: 56px; display: block; background: #161616; border-radius: 10px; }
+#mix-graph polyline {
+  stroke: #fafafa;
+  stroke-width: 2;
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+#mix-graph #mix-out { stroke: #878787; }
+#mix-seconds { width: 100%; cursor: pointer; accent-color: white; padding: 0; }
+#mix-length, #mix-curve { margin-left: auto; }
+#mix-default { font-size: 12px; margin-top: 6px; }

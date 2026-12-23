@@ -2,8 +2,8 @@
 
 const audio = window.soundwaveAudio;
 const playback = {
-  queue: [], index: -1, controller: null, ready: false, fromAccount: false,
-  shuffle: false, repeat: 'off', shuffledQueue: null, shuffledOrder: [],
+  queue: [], index: -1, controller: null, ready: false, fromAccount: false, fromRecommendations: false,
+  shuffle: false, repeat: 'off', shuffledQueue: null, shuffledOrder: [], playlist: null,
   attempt: null, wantsPlay: false, retryPosition: 0,
 };
 const repeatModes = ['off', 'all', 'one'];
@@ -41,6 +41,8 @@ function playbackOrder() {
     playback.shuffledQueue = queue;
     playback.shuffledOrder = current ? [current] : [];
   }
+  // All in-place replacements and manual insertions update both arrays.
+  if (playback.shuffledOrder.length === queue.length) return playback.shuffledOrder;
   const queueTracks = new Set(queue);
   const order = playback.shuffledOrder.filter(track => queueTracks.has(track));
   const ordered = new Set(order);
@@ -49,6 +51,80 @@ function playbackOrder() {
     playback.shuffledOrder = [...order, ...shuffleItems(added)];
   }
   return playback.shuffledOrder;
+}
+
+// The playback cursor outlives the screen. Only track metadata is fetched:
+// in order we read ahead near the end, in shuffle we need the whole set.
+const queuedNext = new WeakSet();
+function setPlaybackQueue(queue, source = null) {
+  playback.playlist?.controller.abort();
+  playback.queue = queue;
+  playback.shuffledQueue = null;
+  playback.shuffledOrder = [];
+  playback.playlist = source?.next ? {
+    ...source, queue, controller: new AbortController(), pending: null, retryAfter: 0,
+    seen: new Set([source.next.key + ':' + source.next.value]),
+  } : null;
+}
+
+function appendPlaylistPage(queue, tracks) {
+  const start = queue.length;
+  const order = playback.shuffle ? playbackOrder() : null;
+  appendTracks(queue, tracks);
+  if (!order || queue.length === start) return;
+  // Insert into the entire unplayed tail, not after the first page. Leave
+  // playback history and explicit "play next" entries in their original order.
+  let first = order.indexOf(queue[playback.index]) + 1;
+  while (first < order.length && queuedNext.has(order[first])) first++;
+  for (let i = start; i < queue.length; ++i) {
+    const at = first + Math.floor(Math.random() * (order.length - first + 1));
+    order.push(queue[i]);
+    [order[i], order[at]] = [order[at], order[i]];
+  }
+}
+
+function loadPlaylistQueue() {
+  const source = playback.playlist;
+  if (!source?.next || source.pending || Date.now() < source.retryAfter) return source?.pending;
+  const { signal } = source.controller;
+  const { queue, urn, publicSet } = source;
+  source.pending = (async () => {
+    try {
+      do {
+        const cursor = source.next;
+        const query = new URLSearchParams({ urn, [cursor.key]: cursor.value, queue: '1' });
+        const path = publicSet ? '/api/explore?kind=set&' : '/api/library?section=playlist&';
+        const data = await api(path + query, { signal });
+        if (signal.aborted || playback.queue !== queue) return;
+        source.retryAfter = 0;
+        source.error = '';
+        // If an upstream ignores the offset it can keep returning the same
+        // page under new cursors. Compare before filtering unavailable tracks.
+        const page = data.tracks.map(track => track?.urn || track?.url || '').join('\n');
+        if (page && page === source.lastPage) {
+          source.next = null;
+          break;
+        }
+        source.lastPage = page;
+        const added = data.tracks.map(normalizeTrack).filter(track =>
+          track && isFullTrack(track) && !(publicSet && track.private));
+        appendPlaylistPage(queue, added);
+        source.next = nextCursor(data.next, source.seen);
+      } while (source.next && (playback.shuffle || queue.length - playback.index <= 3));
+    } catch (error) {
+      if (!signal.aborted) {
+        source.retryAfter = Date.now() + (error.status === 429 ? 60000 : 10000);
+        source.error = error.message;
+      }
+    } finally {
+      source.pending = null;
+      if (!signal.aborted && playback.queue === queue) {
+        if (!source.next) playback.playlist = null;
+        updateQueueButtons();
+      }
+    }
+  })();
+  return source.pending;
 }
 
 function renderPlaybackModes() {
@@ -80,6 +156,7 @@ function playbackStatus(message) {
 }
 
 function releaseAudio() {
+  window.soundwaveMix?.reset();
   clearTimeout(playback.attempt?.watchdog);
   playback.attempt = null;
   playback.retryPosition = 0;
@@ -89,27 +166,145 @@ function releaseAudio() {
   playback.controller = null;
   playback.ready = false;
   audio.reset();
+  playerMotion.sync();
 }
 
-function stopPlayback() {
+function clearCurrentTrack() {
   releaseAudio();
-  playback.queue = [];
   playback.index = -1;
-  playback.fromAccount = false;
-  playback.shuffledQueue = null;
-  playback.shuffledOrder = [];
+  window.SoundwaveRooms?.changed();
   $('#now-playing').hidden = true;
   displayedTrack = null;
   document.body.classList.remove('has-player');
+}
+
+function stopPlayback() {
+  clearCurrentTrack();
+  setPlaybackQueue([]);
+  playback.fromAccount = false;
+  playback.fromRecommendations = false;
   stopWave();
   updateQueueButtons();
   updatePlaybackHighlight();
+}
+
+// Mutate the shared wave queue in place. The visible page may already be a
+// search or an artist profile, so use the queue's origin, not the current view.
+async function removeRecommendation(key) {
+  const session = wave;
+  if (!session && !playback.fromRecommendations) return;
+  const { queue, index, wantsPlay } = playback;
+  const current = queue[index];
+  const order = playbackOrder();
+  const matches = track => recommendationKey(track) === key;
+  const removingCurrent = current && matches(current);
+  const next = removingCurrent && order.slice(order.indexOf(current) + 1).find(track => !matches(track));
+  const size = queue.length;
+  for (let i = size - 1; i >= 0; i--) {
+    if (!matches(queue[i])) continue;
+    queue.splice(i, 1);
+    if (session && i < session.seedIndex) session.seedIndex--;
+  }
+  if (size === queue.length) return;
+  if (!removingCurrent) {
+    playback.index = queue.indexOf(current);
+    updateQueueButtons();
+    if (view.name === 'wave') render(true);
+    return;
+  }
+
+  const successor = next || (playback.repeat === 'all' && playbackOrder()[0]);
+  if (successor) return playAt(queue.indexOf(successor), { autoplay: wantsPlay });
+  if (!session) return stopPlayback();
+
+  // Stop immediately, even when the last song is waiting for a network refill.
+  clearCurrentTrack();
+  updateQueueButtons();
+  updatePlaybackHighlight();
+  if (view.name === 'wave') render(true);
+  const previous = new Set(queue);
+  if (canRefillWave(session)) await extendWave(session);
+  if (wave !== session || playback.index >= 0) return;
+  const fresh = playbackOrder().find(track => !previous.has(track));
+  if (fresh) return playAt(queue.indexOf(fresh), { autoplay: wantsPlay });
+  session.message ||= 'Больше нет рекомендаций. Попробуйте обновить волну.';
+  if (view.name === 'wave') render(true);
 }
 
 function showSliderLevel(input, value, maximum) {
   const level = maximum > 0 ? Math.min(1, Math.max(0, value / maximum)) : 0;
   input.parentElement.style.setProperty('--slider-level', String(level));
 }
+
+// One low-frequency visual clock. Independent CSS transitions on a constantly
+// changing seek value make WebView2 composite at the monitor's refresh rate.
+// Audio, transport controls, rooms and the mixer do not depend on this clock.
+const playerMotion = (() => {
+  const meters = new Set();
+  let timer = null;
+  let reduced, disc, seek, halftone;
+  let playing = false;
+  let elapsed = 0, lastFrame = 0;
+  let sampleTime = 0, seconds = 0, duration = 0;
+  const levels = Array.from({ length: 33 }, (_, i) => 'scaleY(' + (0.25 + 0.75 * i / 32) + ')');
+
+  function draw() {
+    const now = performance.now();
+    if (halftone) halftone(now);
+    if (!playing) return;
+    elapsed += Math.min(140, now - lastFrame);
+    lastFrame = now;
+    disc.style.transform = 'rotate(' + ((elapsed % 9000) / 25).toFixed(2) + 'deg)';
+    for (const meter of meters) {
+      if (!meter.isConnected) {
+        meters.delete(meter);
+        continue;
+      }
+      for (let i = 0; i < 4; i++) {
+        const height = 16 + 11 * Math.sin(elapsed * .011 + i * 1.8) + 5 * Math.sin(elapsed * .019 - i * .8);
+        meter.children[i].style.transform = levels[Math.round(height)];
+      }
+    }
+    if (duration && !audio.seeking) {
+      // The Windows player reports position every 250 ms. Never estimate
+      // further than one sample, especially on a stalled or paused stream.
+      showSliderLevel(seek, seconds + Math.min(250, now - sampleTime) / 1000, duration);
+    }
+  }
+
+  function sync() {
+    if (!reduced) return;
+    const visible = !document.hidden && document.hasFocus() && !reduced.matches && !$('dialog[open]');
+    const active = visible && playback.ready && !audio.paused && !audio.ended;
+    if (active && !playing) lastFrame = performance.now();
+    playing = active;
+    if (playing || (visible && halftone)) {
+      if (timer === null) timer = setInterval(draw, 85);
+    } else if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+  }
+
+  function init() {
+    disc = $('#playing-record img');
+    seek = $('#seek');
+    reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    reduced.addEventListener('change', sync);
+    window.addEventListener('blur', sync);
+    window.addEventListener('focus', sync);
+    for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('toggle', sync);
+    sync();
+  }
+  function position(input, value, maximum) {
+    seconds = value;
+    duration = maximum;
+    sampleTime = performance.now();
+    if (!playing || !maximum || audio.seeking || audio.paused) showSliderLevel(input, value, maximum);
+  }
+
+  return { init, sync, position, meters, setWave(fn) { halftone = fn; sync(); } };
+})();
 
 function setupVolume() {
   const slider = $('#volume');
@@ -176,18 +371,25 @@ function setupVolume() {
 }
 
 function playbackPosition() {
+  if (document.hidden) return;
   const duration = Number.isFinite(audio.duration) && audio.duration > 0
     ? audio.duration
     : (playback.queue[playback.index]?.duration || 0) / 1000;
   const position = audio.readyState > 0 ? audio.currentTime : playback.attempt?.resume || playback.retryPosition;
   const seek = $('#seek');
-  seek.max = String(duration);
+  if (seek.max !== String(duration)) seek.max = String(duration);
   seek.value = String(Math.min(position, duration));
-  seek.disabled = !playback.ready || !Number.isFinite(audio.duration) || audio.duration <= 0;
-  showSliderLevel(seek, position, duration);
-  $('#elapsed').textContent = durationText(position * 1000) || '0:00';
-  $('#total-time').textContent = durationText(duration * 1000) || '0:00';
-  seek.setAttribute('aria-valuetext', $('#elapsed').textContent + ' из ' + $('#total-time').textContent);
+  const disabled = !playback.ready || !Number.isFinite(audio.duration) || audio.duration <= 0;
+  if (seek.disabled !== disabled) seek.disabled = disabled;
+  playerMotion.position(seek, position, duration);
+  const elapsed = $('#elapsed'), total = $('#total-time');
+  const text = durationText(position * 1000) || '0:00';
+  const length = durationText(duration * 1000) || '0:00';
+  if (elapsed.textContent !== text || total.textContent !== length) {
+    if (elapsed.textContent !== text) elapsed.textContent = text;
+    if (total.textContent !== length) total.textContent = length;
+    seek.setAttribute('aria-valuetext', text + ' из ' + length);
+  }
 }
 
 function updatePlayButton() {
@@ -200,15 +402,18 @@ function updatePlayButton() {
 
 function updateRecordMotion() {
   $('#now-playing').dataset.playing = String(playback.ready && !audio.paused && !audio.ended && !document.hidden);
+  playerMotion.sync();
 }
 
 function updateQueueButtons() {
   const order = playbackOrder();
+  window.soundwaveMix?.queueChanged(order);
   const position = order.indexOf(playback.queue[playback.index]);
   const wrap = playback.repeat === 'all' && order.length > 0;
   $('#previous').disabled = position <= 0 && !wrap;
-  $('#next').disabled = !order[position + 1] && !wrap && !canRefillWave(wave);
+  $('#next').disabled = !order[position + 1] && !wrap && !canRefillWave(wave) && !playback.playlist?.next;
   audio.controls(!$('#previous').disabled, !$('#next').disabled);
+  if (playback.playlist?.next && (playback.shuffle || order.length - position <= 3)) loadPlaylistQueue();
 }
 
 function showPlayingTrack(track) {
@@ -267,6 +472,7 @@ function enqueueTracks(tracks) {
   if (!tracks.length) return;
   const shuffled = playback.shuffle ? playbackOrder() : null;
   const queued = tracks.map(track => ({ ...track }));
+  queued.forEach(track => queuedNext.add(track));
   if (shuffled) {
     const position = shuffled.indexOf(playback.queue[playback.index]);
     shuffled.splice(position + 1, 0, ...queued);
@@ -287,14 +493,22 @@ function enqueueTracks(tracks) {
 async function advancePlayback(direction = 1, allowWrap = true, options) {
   const session = wave;
   const { queue, controller } = playback;
-  const current = playback.index;
-  const track = queue[current];
+  const track = queue[playback.index];
   let order = playbackOrder();
+  if (direction === 1 && playback.playlist?.next && !order[order.indexOf(track) + 1]) {
+    await loadPlaylistQueue();
+    if (playback.queue !== queue || playback.controller !== controller || queue[playback.index] !== track) return false;
+    order = playbackOrder();
+    if (!order[order.indexOf(track) + 1] && playback.playlist?.error) {
+      playbackStatus(playback.playlist.error);
+      return false;
+    }
+  }
   if (direction === 1 && !order[order.indexOf(track) + 1]
     && (!allowWrap || playback.repeat !== 'all' || !order.length) && canRefillWave(session)) {
     await extendWave(session);
     if (wave !== session || playback.queue !== queue || playback.controller !== controller
-      || playback.index !== current) return false;
+      || queue[playback.index] !== track) return false;
     order = playbackOrder();
   }
   const adjacent = order[order.indexOf(track) + direction];
@@ -415,16 +629,14 @@ async function recoverPlayback(signal, message, { retry = true, skip = false, ma
   }
   releaseAudio();
   playback.retryPosition = resume;
+  window.SoundwaveRooms?.changed();
   $('#toggle-play').disabled = false;
   playbackStatus(retry ? message + ' Нажмите «Воспроизвести», чтобы повторить.' : message);
   playbackPosition();
   updatePlayButton();
 }
 
-async function playAt(index, { resume = 0, retries = 0, failures = 0, skippedStartup = false, autoplay = true } = {}) {
-  const track = playback.queue[index];
-  if (!track || !isFullTrack(track)) return;
-  releaseAudio();
+function beginAttempt(index, { resume = 0, retries = 0, failures = 0, skippedStartup = false, autoplay = true } = {}) {
   playback.index = index;
   const controller = new AbortController();
   playback.controller = controller;
@@ -437,6 +649,33 @@ async function playAt(index, { resume = 0, retries = 0, failures = 0, skippedSta
     refreshOnResume: false,
   };
   $('#toggle-play').disabled = false;
+  return signal;
+}
+
+// Adopt the already playing decoder. A normal playAt here would destroy both
+// sides of the transition and request another stream for the same track.
+function playPreparedTrack(index, id, seconds, curve) {
+  const track = playback.queue[index];
+  clearStreamWatch();
+  playback.controller?.abort();
+  clearTimeout(discordSeekTimer);
+  discordSeekTimer = undefined;
+  beginAttempt(index);
+  playback.retryPosition = 0;
+  audio.commitMix(id, track, seconds, curve);
+  playback.ready = true;
+  playbackStatus('');
+  showPlayingTrack(track);
+  watchStream();
+}
+
+async function playAt(index, { resume = 0, retries = 0, failures = 0, skippedStartup = false, autoplay = true } = {}) {
+  const track = playback.queue[index];
+  if (!track || !isFullTrack(track)) return;
+  window.SoundwaveRooms?.select(track);
+  releaseAudio();
+  const signal = beginAttempt(index, { resume, retries, failures, skippedStartup, autoplay });
+  window.SoundwaveRooms?.changed();
   playbackStatus(retries ? 'Восстанавливаем поток SoundCloud…' : 'Загружаем поток SoundCloud…');
   try {
     const query = new URLSearchParams({ url: track.url });
@@ -458,8 +697,8 @@ async function playAt(index, { resume = 0, retries = 0, failures = 0, skippedSta
         const order = playbackOrder();
         order.splice(order.indexOf(track), 1, tracks[0], ...shuffleItems(tracks.slice(1)));
       }
-      playback.queue.splice(index, 1, ...tracks);
-      await playAt(index, { failures, skippedStartup, autoplay: playback.wantsPlay });
+      playback.queue.splice(playback.index, 1, ...tracks);
+      await playAt(playback.index, { failures, skippedStartup, autoplay: playback.wantsPlay });
       return;
     }
 
@@ -528,7 +767,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (event.detail === 'next' && !$('#next').disabled) nextTrack();
     if (event.detail === 'previous' && !$('#previous').disabled) previousTrack();
   });
-  document.addEventListener('visibilitychange', updateRecordMotion);
+  document.addEventListener('visibilitychange', () => {
+    updateRecordMotion();
+    if (playback.index >= 0) playbackPosition();
+  });
   audio.addEventListener('playing', () => {
     const attempt = playback.attempt;
     if (!attempt || !playback.ready) return;
@@ -604,6 +846,10 @@ document.addEventListener('DOMContentLoaded', () => {
     playback.wantsPlay = false;
     clearStreamWatch();
     updatePlayButton();
+    if (window.SoundwaveRooms?.following()) {
+      clearDiscordActivity();
+      return;
+    }
     if (playback.repeat === 'one') {
       restartCurrentTrack();
       return;

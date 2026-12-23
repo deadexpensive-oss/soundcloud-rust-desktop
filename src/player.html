@@ -6,27 +6,108 @@
   <meta name="soundwave-token" content="__PLAYER_REQUEST_TOKEN__">
   <meta name="soundwave-artwork" content="__SOUNDWAVE_COVERS__">
   <title>soundwave</title>
+  <link rel="icon" type="image/svg+xml" href="/soundwave-icon.svg">
   <link rel="stylesheet" href="/player.css">
   <link rel="stylesheet" href="/explore.css">
   <link rel="stylesheet" href="/settings.css">
+  <link rel="stylesheet" href="/social.css">
+  <link rel="stylesheet" href="/mix.css">
+  <link rel="stylesheet" href="/vape.css">
+  <link rel="stylesheet" href="/names.css">
   <script defer src="/discord.js"></script>
   <script defer src="/windows-audio.js"></script>
   <script defer src="/playback.js"></script>
+  <script defer src="/mix.js"></script>
   <script defer src="/wave.js"></script>
   <script defer src="/overview.js"></script>
   <script defer src="/playlist-library.js"></script>
   <script defer src="/explore.js"></script>
   <script defer src="/player.js"></script>
+  <script defer src="/vape.js"></script>
+  <script defer src="/names.js"></script>
   <script defer src="/settings.js"></script>
+  <script defer src="/rooms.js"></script>
+  <script defer src="/onboarding.js"></script>
+  <script defer src="/social.js"></script>
   <script defer src="/updates.js"></script>
+  <script defer src="/links.js"></script>
 </head>
-<body>
+<body data-login="__SOUNDWAVE_LOGIN__">
+  <section id="welcome" aria-labelledby="welcome-title">
+    <div class="welcome-inner">
+      <img class="welcome-brand" src="/soundwave-logo.svg" alt="soundwave" width="172" height="37">
+      <div class="welcome-panel">
+        <ol class="welcome-steps" aria-label="Подключение">
+          <li aria-current="step"><span>1</span>Аккаунт</li>
+          <li><span>2</span>SoundCloud</li>
+        </ol>
+        <h1 id="welcome-title" tabindex="-1">Проверяем вход…</h1>
+        <p id="welcome-text" hidden></p>
+        <p id="welcome-success" role="status" hidden></p>
+        <p id="welcome-error" role="alert" hidden></p>
+        <form id="welcome-form" hidden>
+          <label for="welcome-email" id="welcome-email-field"><span id="welcome-email-label">Электронная почта</span>
+            <input id="welcome-email" name="email" type="email" placeholder="name@example.com" maxlength="254" autocomplete="email" spellcheck="false" autocapitalize="off" required>
+          </label>
+          <label for="welcome-invite" id="welcome-invite-field" hidden>Код приглашения
+            <input id="welcome-invite" name="invite" type="password" maxlength="128" autocomplete="off" disabled>
+          </label>
+          <div id="welcome-code-field" hidden>
+            <label for="welcome-code">Код из письма</label>
+            <input id="welcome-code" name="code" type="text" maxlength="6" minlength="6" pattern="[0-9]{6}" title="Введи шесть цифр из письма" inputmode="numeric" placeholder="000000" autocomplete="one-time-code" spellcheck="false" required disabled>
+            <div class="welcome-code-actions">
+              <button id="welcome-edit" type="button">Изменить почту</button>
+              <button id="welcome-resend" type="button">Отправить ещё раз</button>
+            </div>
+          </div>
+          <label for="welcome-name" id="welcome-name-field" hidden>Ник
+            <input id="welcome-name" name="username" type="text" placeholder="От 4 до 32 английских букв" minlength="4" maxlength="32" pattern="[A-Za-z]{4,32}" title="Ник должен содержать от 4 до 32 английских букв" autocomplete="nickname" spellcheck="false" autocapitalize="off" required disabled>
+          </label>
+          <div class="welcome-password-row" hidden>
+            <label for="welcome-password" id="welcome-password-label">Пароль</label>
+            <button type="button" id="welcome-forgot" hidden>Забыли пароль?</button>
+          </div>
+          <div class="welcome-secret" hidden>
+            <input id="welcome-password" name="password" type="password" placeholder="От 8 символов" minlength="8" maxlength="256" autocomplete="new-password" required disabled>
+            <button type="button" id="welcome-reveal" aria-label="Показать пароль" aria-pressed="false">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+                <path d="M2 12s3.7-7 10-7 10 7 10 7-3.7 7-10 7-10-7-10-7Z"/>
+                <circle cx="12" cy="12" r="3"/><path class="eye-line" d="M3 3l18 18"/>
+              </svg>
+            </button>
+          </div>
+          <label for="welcome-confirm" id="welcome-confirm-field" hidden>Повтори пароль
+            <input id="welcome-confirm" type="password" placeholder="Ещё раз" minlength="8" maxlength="256" autocomplete="new-password" required disabled>
+          </label>
+          <button type="submit" class="accent" id="welcome-submit">Создать аккаунт</button>
+          <div class="welcome-switch"><span>Уже есть аккаунт?</span> <button type="button" id="welcome-switch">Войти</button></div>
+        </form>
+        <div id="welcome-connect" hidden>
+          <div id="welcome-identity" hidden>
+            <span class="welcome-initial" aria-hidden="true"></span>
+            <span><span class="sw-name"><strong></strong><span class="vape-badge" hidden>вейп</span></span><small>Аккаунт soundwave</small></span>
+          </div>
+          <p id="welcome-privacy" hidden></p>
+          <button type="button" id="welcome-action" class="accent" hidden></button>
+          <div id="welcome-wait" hidden>
+            <button type="button" id="welcome-copy" class="secondary">Скопировать ссылку</button>
+            <button type="button" id="welcome-cancel" class="secondary">Отмена</button>
+            <input id="welcome-url" aria-label="Ссылка на вход" readonly hidden>
+          </div>
+          <button type="button" id="welcome-logout" hidden>Сменить аккаунт soundwave</button>
+        </div>
+      </div>
+      <button type="button" id="welcome-network" hidden>
+        <img src="/settings/globe.svg" width="15" height="15" alt="">Настройки подключения
+      </button>
+    </div>
+  </section>
   <div class="shell">
     <aside class="sidebar">
       <div class="sidebar-inner">
         <button type="button" class="brand" id="home-brand" aria-label="soundwave, открыть обзор" title="Открыть обзор">
-          <img class="brand-icon" src="/soundwave-cat.png" alt="" width="44" height="44">
-          <span class="brand-name">soundwave</span>
+          <img class="brand-name" src="/soundwave-logo.svg" alt="soundwave" width="160" height="34">
+          <img class="brand-icon" src="/soundwave-icon.svg" alt="" width="44" height="44">
         </button>
         <div class="sidebar-scroll">
           <section aria-labelledby="browse-label">
@@ -35,6 +116,10 @@
               <button type="button" class="nav" data-view="discover" aria-label="Обзор" title="Обзор"><span aria-hidden="true" class="glyph g-home"></span><span class="nav-label">Обзор</span></button>
               <button type="button" class="nav" data-view="wave" aria-label="Моя волна" title="Моя волна"><span aria-hidden="true" class="glyph g-headphones"></span><span class="nav-label">Моя волна</span></button>
               <button type="button" class="nav" data-view="collections" aria-label="Подборки" title="Подборки"><span aria-hidden="true" class="glyph g-grid"></span><span class="nav-label">Подборки</span></button>
+              <button type="button" id="rooms-open" class="nav" aria-label="Слушать вместе" title="Слушать вместе" aria-haspopup="dialog">
+                <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 14v-4m4 8V6m4 16V2m4 15V7m4 12V5m4 9v-4"/></svg>
+                <span class="nav-label">Слушать вместе</span><i hidden></i>
+              </button>
             </nav>
           </section>
           <section aria-labelledby="library-label">
@@ -51,7 +136,7 @@
         <div class="sidebar-footer">
           <button type="button" data-view="account" class="profile-button" aria-label="Мой SoundCloud" title="Мой SoundCloud">
             <span id="profile-avatar" class="profile-photo" aria-hidden="true"><span aria-hidden="true" class="glyph g-user"></span><span id="profile-initial"></span></span>
-            <span class="profile-lines"><strong id="profile-name">Мой SoundCloud</strong><small id="profile-note">Войти в аккаунт</small></span>
+            <span class="profile-lines"><span class="sw-name"><strong id="profile-name">Мой SoundCloud</strong><span class="vape-badge" data-my-vape hidden>вейп</span></span><small id="profile-note">Войти в аккаунт</small></span>
           </button>
           <button type="button" id="discord-settings" aria-label="Настройки" title="Настройки"><span aria-hidden="true" class="glyph g-settings"></span></button>
         </div>
@@ -61,10 +146,14 @@
       <form id="search" role="search">
         <div class="search-field">
           <span aria-hidden="true" class="glyph g-search"></span>
-          <input id="query" type="search" aria-label="Трек или исполнитель" aria-keyshortcuts="Control+K" placeholder="Трек или исполнитель" maxlength="160" required>
+          <input id="query" type="search" aria-label="Поиск по всему SoundCloud" aria-keyshortcuts="Control+K Control+F" placeholder="Трек, исполнитель или плейлист" maxlength="160" autocomplete="off" required>
           <kbd aria-hidden="true">Ctrl K</kbd>
         </div>
         <button type="submit" class="secondary search-submit">Найти</button>
+        <button type="button" id="direct-open" aria-label="Сообщения" title="Сообщения" aria-controls="direct-pane" hidden>
+          <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 11.2c0 4.9-4 8.4-9 8.4a11 11 0 0 1-4.1-.8L3 20.5l1.3-4.7a8 8 0 0 1-1.5-4.6c0-4.7 4-8.4 9-8.4s9 3.7 9 8.4Z"/><path d="M8.2 10h7.3m-7.3 3.5h4.3"/></svg>
+          <b id="direct-unread" hidden></b>
+        </button>
       </form>
       <section id="detail-page" aria-labelledby="detail-title" hidden>
         <div class="detail-hero">
@@ -79,6 +168,7 @@
           <button type="button" class="accent" id="detail-play"><span class="glyph g-play" aria-hidden="true"></span>Слушать</button>
           <button type="button" class="secondary" id="detail-queue"><span class="glyph g-playlist" aria-hidden="true"></span>В очередь</button>
           <button type="button" class="secondary" id="artist-follow"><span class="glyph g-heart" aria-hidden="true"></span><span id="follow-label">Подписаться</span></button>
+          <button type="button" class="secondary" id="artist-likes" hidden>Лайки артиста</button>
         </div>
         <p id="detail-notice" role="status" hidden></p>
         <section id="popular" class="music-section"></section>
@@ -119,6 +209,15 @@
           <button id="genre-tracks-next" class="secondary" type="button" aria-label="Листать треки вправо" aria-controls="tracks"><span aria-hidden="true" class="glyph g-right"></span></button>
         </div>
       </header>
+      <div id="search-kinds" class="genres result-kinds" role="group" aria-label="Результаты поиска" hidden>
+        <button type="button" data-search-kind="tracks">Треки</button>
+        <button type="button" data-search-kind="playlists">Плейлисты</button>
+      </div>
+      <div id="following-kinds" class="genres result-kinds" role="group" aria-label="Мои подписки" hidden>
+        <button type="button" data-following-kind="artists">Артисты</button>
+        <button type="button" data-following-kind="tracks">Треки</button>
+        <button type="button" id="following-refresh" title="Получить свежие данные из SoundCloud">Обновить</button>
+      </div>
       <div id="genre-strip" hidden>
         <div id="genres" class="genres" role="group" aria-label="Жанры SoundCloud"></div>
         <div class="shelf-controls" role="group" aria-label="Прокрутка жанров">
@@ -156,6 +255,7 @@
       <p id="playlist-result" role="status" hidden></p>
       <p id="like-status" role="status" hidden></p>
       <button id="retry" type="button" class="secondary" hidden>Обновить подборку</button>
+      <ul id="catalog-cards" class="catalog-cards" hidden></ul>
       <ul id="tracks" aria-label="Треки"></ul>
       <div id="list-end" hidden>
         <span id="page-status" role="status"></span>
@@ -168,6 +268,7 @@
         <section id="suggested-playlists" class="music-section"></section>
       </div>
     </main>
+    <section id="direct-pane" aria-label="Личные сообщения" hidden></section>
   </div>
   <footer id="now-playing" hidden>
     <div class="player-bar" role="group" aria-label="Воспроизведение">
@@ -226,9 +327,22 @@
     <button id="menu-like" type="button" role="menuitem" tabindex="-1">Поставить лайк</button>
     <button id="menu-remove" type="button" role="menuitem" tabindex="-1" hidden>Убрать из плейлиста</button>
     <button id="menu-queue" type="button" role="menuitem" tabindex="-1">Добавить в очередь</button>
+    <button id="menu-interest" type="button" role="menuitem" tabindex="-1">Не интересно</button>
   </div>
   <div id="track-playlists" class="track-menu" role="menu" aria-label="Мои плейлисты SoundCloud" hidden></div>
+  <div id="interest-notice" hidden>
+    <span role="status" id="interest-message"></span>
+    <button id="interest-undo" type="button">Отменить</button>
+  </div>
   <div id="holiday-snow" aria-hidden="true" hidden></div>
+  <dialog id="social-dialog" aria-labelledby="social-title" data-invite-only="__SOUNDWAVE_INVITE_ONLY__">
+    <header>
+      <h2 id="social-title">Слушать вместе</h2>
+      <button id="social-close" type="button" aria-label="Закрыть" title="Закрыть">×</button>
+    </header>
+    <div id="social-content"></div>
+    <p id="social-message" role="status" hidden></p>
+  </dialog>
   <dialog id="update-dialog" aria-labelledby="update-heading" aria-describedby="update-versions update-status">
     <div class="update-art" aria-hidden="true">
       <svg viewBox="0 0 420 125" preserveAspectRatio="none" fill="none" stroke="currentColor" stroke-linecap="round">
@@ -246,7 +360,7 @@
         </g>
       </svg>
       <img class="update-record" src="/player-vinyl.png" alt="" width="90" height="90">
-      <img class="update-mascot" src="/soundwave-cat.png" alt="" width="100" height="100">
+      <img class="update-logo" src="/soundwave-icon.svg" alt="" width="100" height="100">
     </div>
     <div class="update-content">
       <h2 id="update-heading" tabindex="-1" autofocus>Доступно обновление</h2>
@@ -276,16 +390,18 @@
       <aside class="settings-menu">
         <button id="settings-profile" type="button" title="Открыть Мой SoundCloud">
           <span id="settings-avatar" class="profile-photo" aria-hidden="true"><span id="settings-initial"></span></span>
-          <span><strong id="settings-username"></strong><small id="settings-account"></small></span>
+          <span><span class="sw-name"><strong id="settings-username"></strong><span class="vape-badge" data-my-vape hidden>вейп</span></span><small id="settings-account"></small></span>
           <img data-src="/settings/arrow-left.svg" alt="">
         </button>
         <h3>Приложение</h3>
         <nav aria-label="Приложение">
             <button type="button" data-panel="general" title="Общее" aria-label="Общее"><img data-src="/settings/gear-six.svg" alt=""><span>Общее</span></button>
+            <button type="button" data-panel="appearance" title="Оформление" aria-label="Оформление" hidden><img data-src="/settings/sparkle.svg" alt=""><span>Оформление</span></button>
             <button type="button" data-panel="audio" title="Аудио" aria-label="Аудио"><img data-src="/settings/headphones.svg" alt=""><span>Аудио</span></button>
             <button type="button" data-panel="about" title="О приложении" aria-label="О приложении"><img data-src="/settings/info.svg" alt=""><span>О приложении</span></button>
             <button type="button" data-panel="integrations" title="Интеграции" aria-label="Интеграции"><img data-src="/settings/link-simple.svg" alt=""><span>Интеграции</span></button>
             <button type="button" data-panel="network" title="Прокси" aria-label="Прокси"><img data-src="/settings/globe.svg" alt=""><span>Прокси</span></button>
+            <button type="button" id="admin-open" hidden title="Админ-панель" aria-label="Админ-панель"><img data-src="/settings/lock-simple.svg" alt=""><span>Админ-панель</span></button>
         </nav>
         <div class="settings-footer">
           <small lang="en">created by chhoko</small>
@@ -351,17 +467,101 @@
           <section data-settings="general" class="settings-block" hidden>
             <label id="holiday-toggle" class="setting-row">Новогодняя тема<input id="holiday-enabled" type="checkbox" role="switch"></label>
           </section>
+          <section data-settings="appearance" hidden>
+            <div class="vape-card">
+              <div class="vape-header"><span class="vape-badge">вейп</span><strong id="vape-term"></strong></div>
+              <p id="vape-caption"></p>
+              <button type="button" class="secondary" id="vape-manage">О подписке</button>
+            </div>
+            <section id="name-options" aria-labelledby="name-heading" hidden>
+              <div class="nick-heading"><h3 id="name-heading">Цвет ника</h3><button type="button" id="nick-reset">Сбросить</button></div>
+              <div class="nick-editor">
+                <div class="nick-top">
+                  <div class="sw-name"><strong id="nick-preview"></strong><span class="vape-badge">вейп</span></div>
+                  <div id="name-kind" class="nick-segment" role="group" aria-label="Тип цвета">
+                    <button type="button" data-kind="solid">Один цвет</button>
+                    <button type="button" data-kind="gradient">Градиент</button>
+                  </div>
+                </div>
+                <div id="name-presets" role="group" aria-label="Готовые цвета"></div>
+                <div class="nick-pickers">
+                  <label><input type="color" id="nick-from" value="#b6a1ff" aria-label="Первый цвет"><span></span></label>
+                  <button type="button" id="nick-swap" aria-label="Поменять цвета местами" title="Поменять цвета местами" hidden>⇄</button>
+                  <label id="nick-end" hidden><input type="color" id="nick-to" value="#ff9dd8" aria-label="Второй цвет"><span></span></label>
+                </div>
+                <div id="name-motion" class="nick-segment" role="group" aria-label="Переливание цвета" hidden>
+                  <button type="button" data-motion="gradient">Без анимации</button>
+                  <button type="button" data-motion="wave">Волна</button>
+                  <button type="button" data-motion="shine">Блик</button>
+                  <button type="button" data-motion="pulse">Пульс</button>
+                </div>
+                <p id="nick-note">Этот цвет виден в профиле, чатах и комнатах.</p>
+              </div>
+            </section>
+            <section id="icon-options" data-options="__SOUNDWAVE_ICON_COUNT__" aria-labelledby="icon-heading" hidden>
+              <h3 id="icon-heading">Иконка приложения</h3>
+              <div id="app-icons" role="group" aria-label="Иконка приложения"></div>
+            </section>
+            <h3 id="palette-label">Цветовая тема</h3>
+            <div id="palettes" role="group" aria-labelledby="palette-label">
+              <button type="button" data-palette="classic" aria-pressed="true"><i aria-hidden="true"></i>Классика</button>
+              <button type="button" data-palette="iris" aria-pressed="false" disabled><i aria-hidden="true"></i>Ирис</button>
+              <button type="button" data-palette="lagoon" aria-pressed="false" disabled><i aria-hidden="true"></i>Лагуна</button>
+              <button type="button" data-palette="sunset" aria-pressed="false" disabled><i aria-hidden="true"></i>Закат</button>
+            </div>
+            <p id="palette-hint"></p>
+          </section>
           <section data-settings="audio" class="settings-block" hidden>
             <label for="settings-volume" class="setting-row">Громкость <output id="settings-level" for="settings-volume"></output></label>
             <input id="settings-volume" type="range" min="0" max="100" step="1" value="50">
+            <div id="mix">
+              <label class="setting-row">Переходы между треками<input id="mix-enabled" type="checkbox" role="switch" aria-controls="mix-fields"></label>
+              <p id="mix-hint">Конец трека плавно накладывается на начало следующего. В комнатах переходы выключены.</p>
+              <div id="mix-fields" hidden>
+                <label for="mix-scope">Настроить переход</label>
+                <select id="mix-scope" aria-describedby="mix-pair-info"></select>
+                <p id="mix-pair-info"></p>
+                <div id="mix-music" hidden>
+                  <div id="mix-notes"><span id="mix-from"></span><span id="mix-to"></span></div>
+                  <div id="mix-bars" hidden>
+                    <p id="mix-bars-info">Длина по темпу первого трека в размере 4/4, до 12 с. Темп треков не меняется.</p>
+                    <div id="mix-measures" role="group" aria-labelledby="mix-bars-info">
+                      <button type="button" id="mix-bars-1">1 такт</button>
+                      <button type="button" id="mix-bars-2">2 такта</button>
+                      <button type="button" id="mix-bars-4">4 такта</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="mix-presets" aria-label="Готовые переходы" role="group">
+                  <button type="button" data-mix="short">Короткий</button>
+                  <button type="button" data-mix="soft">Плавный</button>
+                  <button type="button" data-mix="long">Длинный</button>
+                </div>
+                <svg id="mix-graph" viewBox="0 0 300 56" preserveAspectRatio="none" aria-hidden="true">
+                  <polyline id="mix-out"></polyline>
+                  <polyline id="mix-in"></polyline>
+                </svg>
+                <label for="mix-seconds" class="setting-row">Длительность <output id="mix-length" for="mix-seconds"></output></label>
+                <input type="range" id="mix-seconds" min="1" max="12" value="5" step="1">
+                <label class="setting-row" for="mix-curve">Кривая громкости
+                  <select id="mix-curve">
+                    <option value="linear">Линейная</option>
+                    <option value="smooth">S-образная</option>
+                    <option value="energy">Равная мощность</option>
+                  </select>
+                </label>
+                <button type="button" id="mix-default" class="secondary" hidden>Как для всех</button>
+              </div>
+            </div>
           </section>
           <section data-settings="about" class="settings-block" hidden>
-            <h3>soundwave</h3>
+            <h3><img src="/soundwave-logo.svg" alt="soundwave" width="160" height="34"></h3>
             <p>Плеер для SoundCloud · v__SOUNDWAVE_VERSION__</p>
             <p lang="en">created by chhoko</p>
             <p>Иконки настроек · Phosphor Icons (MIT)</p>
           </section>
           <section data-settings="integrations" class="settings-block" hidden>
+            <button type="button" class="secondary" id="soundwave-account">Аккаунт soundwave</button>
             <label id="discord-toggle" class="setting-row">Показывать трек в Discord<input id="discord-enabled" type="checkbox" role="switch"></label>
             <label for="discord-id" id="discord-id-label">Application ID</label>
             <input id="discord-id" inputmode="numeric" maxlength="20" autocomplete="off">
@@ -387,5 +587,6 @@
       </div>
     </form>
   </dialog>
+  <dialog id="admin-dialog" aria-labelledby="admin-heading"></dialog>
 </body>
 </html>

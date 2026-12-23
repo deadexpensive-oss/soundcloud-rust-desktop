@@ -194,7 +194,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn protect(data: &[u8], encrypt: bool) -> io::Result<Zeroizing<Vec<u8>>> {
+pub(crate) fn protect(data: &[u8], encrypt: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     let size = u32::try_from(data.len()).map_err(io::Error::other)?;
     let blob = CRYPT_INTEGER_BLOB {
         cbData: size,
@@ -385,11 +385,11 @@ fn random_value() -> Result<String, &'static str> {
     Ok(URL_SAFE_NO_PAD.encode(random))
 }
 
-pub fn open_browser(url: &str) {
+pub fn open_browser(url: &str) -> bool {
     let verb: Vec<u16> = "open\0".encode_utf16().collect();
     let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
     // ShellExecuteW reads the two NUL-terminated strings synchronously.
-    unsafe {
+    let result = unsafe {
         ShellExecuteW(
             null_mut(),
             verb.as_ptr(),
@@ -397,8 +397,9 @@ pub fn open_browser(url: &str) {
             null(),
             null(),
             SW_SHOWNORMAL,
-        );
-    }
+        )
+    };
+    result as isize > 32
 }
 
 #[cfg(test)]

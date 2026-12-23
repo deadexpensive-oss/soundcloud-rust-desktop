@@ -129,8 +129,8 @@ function renderPlaylistShelf() {
       : !home.playlists.length ? 'Здесь пока нет плейлистов.' : '');
   status.hidden = !status.textContent;
   $('#shelf-signin').hidden = !account.checked || account.connected;
-  $('.shelf-heading').hidden = !account.connected;
-  $('.shelf-heading .shelf-controls').hidden = !rows.length;
+  $('#home-playlists .shelf-heading').hidden = !account.connected;
+  $('#home-playlists .shelf-heading .shelf-controls').hidden = !rows.length;
   updateShelfControls();
   observePlaylistCovers(shelf);
 }
@@ -191,7 +191,6 @@ function animateHalftone() {
   if (!context) return;
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   let visible = false;
-  let timer;
   let phase = 0;
   let lastTime = 0;
   let image;
@@ -247,22 +246,19 @@ function animateHalftone() {
     context.putImageData(image, 0, 0);
   }
 
-  function tick() {
-    const now = performance.now();
+  function tick(now) {
     phase += Math.min(now - lastTime, 120) * 0.00078;
     lastTime = now;
     draw();
   }
 
   function syncMotion() {
-    clearInterval(timer);
-    if (!visible || document.hidden || $('dialog[open]')) return;
+    const enabled = visible && !document.hidden && !$('dialog[open]');
+    playerMotion.setWave(enabled && !reduce.matches ? tick : null);
+    if (!enabled) return;
     if (reduce.matches) phase = 0;
+    lastTime = performance.now();
     draw();
-    if (!reduce.matches) {
-      lastTime = performance.now();
-      timer = setInterval(tick, 75);
-    }
   }
 
   new ResizeObserver(([{ contentRect: { width, height } }]) => {
@@ -281,6 +277,7 @@ function animateHalftone() {
     syncMotion();
   }).observe(canvas);
   document.addEventListener('visibilitychange', syncMotion);
+  window.addEventListener('focus', syncMotion);
   for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('toggle', syncMotion);
   reduce.addEventListener('change', syncMotion);
 }

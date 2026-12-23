@@ -1,9 +1,10 @@
-#define AppVersion "0.12.12"
+#define AppVersion "0.12.13"
 #define ProjectUrl "https://github.com/deadexpensive-oss/soundcloud-rust-desktop"
 #define PayloadName "soundwave-" + AppVersion + "-Windows-x64.zip"
 #define PayloadUrl ProjectUrl + "/releases/download/v" + AppVersion + "/" + PayloadName
-#define PayloadSha256 "a1cbd361e4e6849dc736d6c382224cec072b609e68045a82aa9a5283deb3d625"
-#define PayloadExtractedSize "3632633"
+#define PayloadSha256 "54e663e1f1a4df92b75e3330a9f871a8e099d953d9f083722496dc5116a18655"
+#define PayloadExtractedSize "3972497"
+#define LinkHost "NativeMessagingHosts\io.github.deadexpensive_oss.soundwave"
 
 [Setup]
 AppId={{BA32C3C4-1253-4930-B712-A4A5E204724C}
@@ -31,6 +32,7 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "soundwavelinks"; Description: "Открывать ссылки soundwave:// и подключить мост для расширения браузера"; Flags: unchecked; Check: CanRegisterLinks
 
 [Files]
 Source: "{#PayloadUrl}"; DestDir: "{app}"; DestName: "{#PayloadName}"; \
@@ -41,6 +43,17 @@ Source: "{#PayloadUrl}"; DestDir: "{app}"; DestName: "{#PayloadName}"; \
 Source: "{src}\{#PayloadName}"; DestDir: "{app}"; \
     ExternalSize: {#PayloadExtractedSize}; Hash: "{#PayloadSha256}"; \
     Check: IsPlayerUpdate; Flags: external extractarchive ignoreversion
+; The verified ZIP contains the browser bridge and extension for both install modes.
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\soundwave"; ValueType: string; ValueData: "URL:soundwave"; Flags: uninsdeletekey; Tasks: soundwavelinks
+Root: HKCU; Subkey: "Software\Classes\soundwave"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Tasks: soundwavelinks
+Root: HKCU; Subkey: "Software\Classes\soundwave\DefaultIcon"; ValueType: string; ValueData: """{app}\soundwave.exe"",0"; Tasks: soundwavelinks
+Root: HKCU; Subkey: "Software\Classes\soundwave\shell\open\command"; ValueType: string; ValueData: """{app}\soundwave.exe"" --open ""%1"""; Tasks: soundwavelinks
+Root: HKCU; Subkey: "Software\Google\Chrome\{#LinkHost}"; ValueType: string; ValueData: "{app}\browser\soundwave-chromium.json"; Flags: uninsdeletekey; Tasks: soundwavelinks
+Root: HKCU; Subkey: "Software\Microsoft\Edge\{#LinkHost}"; ValueType: string; ValueData: "{app}\browser\soundwave-chromium.json"; Flags: uninsdeletekey; Tasks: soundwavelinks
+Root: HKCU; Subkey: "Software\Chromium\{#LinkHost}"; ValueType: string; ValueData: "{app}\browser\soundwave-chromium.json"; Flags: uninsdeletekey; Tasks: soundwavelinks
+Root: HKCU; Subkey: "Software\Mozilla\{#LinkHost}"; ValueType: string; ValueData: "{app}\browser\soundwave-firefox.json"; Flags: uninsdeletekey; Tasks: soundwavelinks
 
 [Icons]
 Name: "{userprograms}\soundwave"; Filename: "{app}\soundwave.exe"; WorkingDir: "{app}"; Check: not IsPlayerUpdate
@@ -55,6 +68,17 @@ Filename: "{app}\soundwave.exe"; WorkingDir: "{app}"; Check: IsPlayerUpdate; Fla
 function IsPlayerUpdate: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:SOUNDWAVEUPDATE|0}') = '1');
+end;
+
+function CanRegisterLinks: Boolean;
+begin
+  { Only prompt on interactive installation. Never replace another handler. }
+  Result := (not WizardSilent) and
+    (not RegKeyExists(HKCR, 'soundwave')) and
+    (not RegKeyExists(HKCU, 'Software\Google\Chrome\{#LinkHost}')) and
+    (not RegKeyExists(HKCU, 'Software\Microsoft\Edge\{#LinkHost}')) and
+    (not RegKeyExists(HKCU, 'Software\Chromium\{#LinkHost}')) and
+    (not RegKeyExists(HKCU, 'Software\Mozilla\{#LinkHost}'));
 end;
 
 function KeepUninstaller: Boolean;

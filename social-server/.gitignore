@@ -1,0 +1,15 @@
+.data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.pem
+*.key
+*.crt
+*.pfx
+*.der
+*.csr
+signup.sha256
+listen.env

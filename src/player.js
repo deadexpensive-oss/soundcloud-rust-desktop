@@ -10,11 +10,12 @@ const collectionGenres = new Map([
 const cache = new Map();
 const view = {
   name: 'discover', genre: 'hip-hop',
-  search: '', results: [], next: null, message: '', loading: false, task: null,
+  search: '', searchKind: 'tracks', results: [], searchPlaylists: [], next: null, message: '', loading: false, task: null,
 };
 const account = {
   checked: false, connected: false, pending: false, exchanging: false, username: '', section: 'likes',
   tracks: [], playlists: [], next: null, selected: null, error: '', busy: false, loginUrl: '', profileRequest: null, avatar: '',
+  followingMode: 'artists', followings: [], followingUpdated: 0,
 };
 const apiQueue = [];
 let apiRunning = false;
@@ -92,6 +93,9 @@ function normalizeTrack(raw) {
     liked: typeof raw.liked === 'boolean' ? raw.liked : null,
     access: ['playable', 'preview', 'blocked'].includes(raw.access) ? raw.access : null,
     private: raw.private === true || new URL(url).searchParams.has('secret_token'),
+    public: raw.public === true || raw.sharing === 'public',
+    bpm: Number.isFinite(raw.bpm) && raw.bpm >= 20 && raw.bpm <= 400 ? raw.bpm : null,
+    keySignature: String(raw.keySignature || raw.key_signature || '').slice(0, 32),
     title: raw.title,
     artist: String(raw.artist || raw.user?.username || 'SoundCloud'),
     artistInfo: discovery.person(raw.artistInfo || { urn: raw.artist_urn || raw.user?.urn,
@@ -222,21 +226,31 @@ async function showCollection(key, refresh = false) {
   }
 }
 
-async function runSearch(query, append = false) {
+async function runSearch(query, append = false, kind = view.name === 'search' ? view.searchKind : 'tracks', delayed = false) {
   const signal = append ? view.task.signal : beginTask();
   const next = append ? view.next : null;
   view.name = 'search';
   view.search = query;
+  view.searchKind = kind;
   view.message = '';
-  view.loading = !append;
+  view.loading = !append && Boolean(query);
   if (!append) {
     view.next = null;
     view.results = [];
+    view.searchPlaylists = [];
     window.scrollTo(0, 0);
     render();
   }
+  if (!query) return;
   try {
-    const params = new URLSearchParams({ q: query });
+    if (delayed) {
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 480);
+        signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+      });
+      signal.throwIfAborted();
+    }
+    const params = new URLSearchParams({ q: query, kind });
     if (next) params.set(next.key, next.value);
     const url = '/api/catalog?' + params;
     const data = await api(url, { signal }).catch(async error => {
@@ -244,12 +258,18 @@ async function runSearch(query, append = false) {
       if (!error.retryable) throw error;
       if (!append) setStatus('SoundCloud не ответил. Повторяем поиск…');
       await new Promise(resolve => setTimeout(resolve, 350));
+      signal.throwIfAborted();
       return api(url, { signal });
     });
     signal.throwIfAborted();
-    const tracks = uniqueTracks(data.tracks.map(normalizeTrack));
-    rememberTrackLikes(tracks);
-    appendTracks(view.results, tracks);
+    if (kind === 'playlists') {
+      const seen = new Set(view.searchPlaylists.map(item => item.urn));
+      view.searchPlaylists.push(...discovery.sets(data).filter(item => !seen.has(item.urn)));
+    } else {
+      const tracks = uniqueTracks(data.tracks.map(normalizeTrack));
+      rememberTrackLikes(tracks);
+      appendTracks(view.results, tracks);
+    }
     view.next = nextCursor(data.next, paging.seen);
   } catch (error) {
     if (signal.aborted) return;
@@ -275,7 +295,7 @@ function listedTracks() {
       const position = order.indexOf(playback.queue[playback.index]);
       return order.slice(Math.max(0, position - 3), position + 25);
     }
-    case 'search': return view.results;
+    case 'search': return view.searchKind === 'tracks' ? view.results : [];
     default: return [];
   }
 }
@@ -412,14 +432,31 @@ async function setTrackLike(track) {
 
 const rowTracks = new WeakMap();
 
-function trackRow(track, index, { queue, rank, metric } = {}) {
+function artistTrackTitle(track) {
+  const normalize = value => value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+  const artist = normalize(track.artist);
+  const title = track.title.trim();
+  // Only strip a matching credit. Hyphens in names and song titles are common.
+  if (artist) {
+    for (const match of title.matchAll(/[-–—]/gu)) {
+      const prefix = normalize(title.slice(0, match.index));
+      if (prefix === artist) return title.slice(match.index + 1).trim() || title;
+      if (prefix.length > artist.length) break;
+    }
+  }
+  return title;
+}
+
+function trackRow(track, index, { queue, rank, metric, artistPage = false } = {}) {
   const row = document.createElement('li');
   row.className = 'track';
   const play = document.createElement('button');
   play.className = 'track-play';
   play.type = 'button';
-  play.title = 'Воспроизвести ' + track.title;
+  const displayTitle = artistPage ? artistTrackTitle(track) : track.title;
+  play.title = 'Воспроизвести ' + displayTitle;
   play.setAttribute('aria-label', play.title + ', ' + track.artist);
+  if (metric) play.title += ' · ' + metric;
   rowTracks.set(play, track);
   const main = document.createElement('div');
   main.className = 'track-main';
@@ -444,8 +481,8 @@ function trackRow(track, index, { queue, rank, metric } = {}) {
   const text = document.createElement('span');
   text.className = 'track-text';
   const title = document.createElement('strong');
-  title.textContent = track.title;
-  const artist = discovery.byline(metric || track.artist, metric ? null : track.artistInfo);
+  title.textContent = displayTitle;
+  const artist = discovery.byline(track.artist, track.artistInfo);
   artist.classList.add('artist');
   text.append(title, artist);
   main.append(play, cover, text);
@@ -472,7 +509,10 @@ function trackRow(track, index, { queue, rank, metric } = {}) {
     }
     stopWave();
     playback.fromAccount = view.name === 'account' || view.name === 'discover';
-    playback.queue = visibleTracks();
+    playback.fromRecommendations = false;
+    const source = view.name === 'account' && account.selected && account.next
+      ? { urn: account.selected.urn, next: account.next } : null;
+    setPlaybackQueue(visibleTracks(), source);
     playAt(index);
   };
 
@@ -507,6 +547,26 @@ function render(keepFocus = false, append = false) {
     else item.removeAttribute('aria-current');
   }
   $('#genre-strip').hidden = !collectionsView;
+  const playlists = search && view.searchKind === 'playlists';
+  const following = myAccount && account.connected && !account.selected && account.section === 'following';
+  const artists = following && account.followingMode === 'artists';
+  $('#search-kinds').hidden = !search;
+  $('#following-kinds').hidden = !following;
+  $('#following-refresh').disabled = view.loading || paging.pending;
+  if (search) for (const btn of document.querySelectorAll('[data-search-kind]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.searchKind === view.searchKind));
+  }
+  if (following) for (const btn of document.querySelectorAll('[data-following-kind]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.followingKind === account.followingMode));
+  }
+  const cards = $('#catalog-cards');
+  const items = playlists ? view.searchPlaylists : artists ? account.followings : [];
+  cards.hidden = !items.length;
+  if (!append) cards.replaceChildren();
+  if (items.length) {
+    cards.setAttribute('aria-label', playlists ? 'Найденные плейлисты' : 'Мои подписки');
+    cards.append(...items.slice(cards.childElementCount).map(item => discovery.card(item, null, playlists ? 'playlist' : 'artist')));
+  }
   $('#genre-track-controls').hidden = !collectionsView || !tracks.length;
   const activeSection = renderAccount(myAccount, append);
   for (const button of document.querySelectorAll('[data-collection]')) {
@@ -520,7 +580,7 @@ function render(keepFocus = false, append = false) {
   $('#wave-button-label').textContent = discover ? (wave ? 'Открыть волну' : 'Слушать волну')
     : !account.connected ? 'Войти в SoundCloud' : wave ? 'Обновить волну' : 'Слушать волну';
   $('#heading').textContent = discover ? 'Последние треки' : collectionsView ? 'Тренды по жанрам'
-    : search ? 'Поиск' : myAccount ? account.selected?.title || activeSection || 'Мой SoundCloud' : 'Очередь волны';
+    : search ? 'Поиск по SoundCloud' : myAccount ? account.selected?.title || activeSection || 'Мой SoundCloud' : 'Очередь волны';
   $('.section-heading').hidden = (discover && !account.connected) || (myWave && !wave);
   const subtitle = $('#subtitle');
   subtitle.textContent = search ? view.search
@@ -530,7 +590,8 @@ function render(keepFocus = false, append = false) {
   }
   subtitle.hidden = !subtitle.textContent;
 
-  const empty = hasNextPage() ? '' : listedTracks().length ? 'В этом списке нет доступных полных треков.'
+  const empty = hasNextPage() || items.length ? '' : search && !view.search ? 'Введите запрос для поиска по всему SoundCloud.'
+    : playlists ? 'Плейлисты не найдены.' : listedTracks().length ? 'В этом списке нет доступных полных треков.'
     : collectionsView ? 'В подборке нет доступных полных треков.'
     : discover ? (account.connected ? 'История пока пуста.' : '') : 'Треки не найдены.';
   setStatus(myAccount ? (account.connected ? accountMessage() : '')
@@ -556,6 +617,15 @@ function render(keepFocus = false, append = false) {
   if (focused?.isConnected && !focused.hidden && !focused.disabled) focused.focus({ preventScroll: true });
 }
 
+// Only visible copies of the current song participate in the visual clock.
+const meterObserver = new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) {
+    if (target.isConnected && isIntersecting) playerMotion.meters.add(target);
+    else playerMotion.meters.delete(target);
+    if (!target.isConnected) meterObserver.unobserve(target);
+  }
+});
+
 function updatePlaybackHighlight() {
   document.querySelectorAll('.track-play, .song-card').forEach(button => {
     markPlaybackRow(button, rowTracks.get(button));
@@ -564,11 +634,31 @@ function updatePlaybackHighlight() {
 
 function markPlaybackRow(button, track) {
   const selected = playback.queue[playback.index];
-  const active = Boolean(selected && (view.name === 'wave' && button.closest('#tracks') ? track === selected : track?.url === selected.url));
-  button.setAttribute('aria-current', String(active));
+  const same = selected && track && (track.urn && selected.urn ? track.urn === selected.urn : track.url === selected.url);
+  const active = same && (view.name !== 'wave' || track === selected || !button.closest('#tracks'));
+  if (!active && !button.hasAttribute('aria-current')) return;
   const row = button.closest('.track, .music-card');
-  if (active) row.dataset.playback = playback.ready && !audio.paused && !audio.ended ? 'playing' : 'paused';
-  else delete row.dataset.playback;
+  if (!active) {
+    button.removeAttribute('aria-current');
+    delete row.dataset.playback;
+    const meter = row.querySelector('.playback-meter');
+    if (meter) {
+      playerMotion.meters.delete(meter);
+      meterObserver.unobserve(meter);
+      meter.remove();
+    }
+    return;
+  }
+  if (!row.dataset.playback) {
+    button.setAttribute('aria-current', 'true');
+    const meter = document.createElement('span');
+    meter.className = 'playback-meter';
+    meter.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 4; i++) meter.append(document.createElement('i'));
+    row.querySelector('.cover, .shelf-cover').append(meter);
+    meterObserver.observe(meter);
+  }
+  row.dataset.playback = playback.ready && !audio.paused && !audio.ended ? 'playing' : 'paused';
 }
 
 function closePlaylistSubmenu() {
@@ -624,6 +714,11 @@ function openTrackMenu(track, trigger, x, y) {
     account.tracks.some(item => item.urn === track.urn) ? account.selected : null;
   trackMenu = { track, trigger, playlist, controller: new AbortController(), lists: [], next: null, loaded: false, loading: false, error: '' };
   $('#menu-remove').hidden = !playlist || !track.urn;
+  const interest = $('#menu-interest');
+  const hidden = !canRecommend(track);
+  interest.hidden = !recommendationKey(track);
+  interest.classList.toggle('restore', hidden);
+  interest.textContent = hidden ? 'Вернуть в рекомендации' : 'Не интересно';
   updateMenuLike();
   const menu = $('#track-menu');
   menu.hidden = false;
@@ -714,10 +809,38 @@ $('#menu-queue').onclick = () => {
   enqueueTrack(track);
   playlistResult('Трек добавлен в очередь.');
 };
+
+let interestTimeout;
+function dismissInterestNotice() {
+  clearTimeout(interestTimeout);
+  $('#interest-notice').hidden = true;
+  $('#interest-undo').onclick = null;
+}
+
+function changeInterest(key, hidden, undo = false) {
+  const saved = setTrackHidden(key, hidden);
+  if (hidden) removeRecommendation(key);
+  discovery.refreshRecommendations(overview);
+  dismissInterestNotice();
+  const message = hidden ? 'Трек скрыт из рекомендаций и волны' : 'Трек снова доступен для рекомендаций и волны';
+  $('#interest-message').textContent = saved ? message : message + '. Выбор действует только до закрытия приложения.';
+  $('#interest-undo').hidden = undo;
+  if (!undo) $('#interest-undo').onclick = () => changeInterest(key, !hidden, true);
+  $('#interest-notice').hidden = false;
+  interestTimeout = setTimeout(dismissInterestNotice, undo ? 3000 : 6000);
+}
+
+$('#menu-interest').onclick = () => {
+  const { track } = trackMenu;
+  const key = recommendationKey(track);
+  closeTrackMenu(true);
+  if (key) changeInterest(key, canRecommend(track));
+};
 document.addEventListener('pointerdown', event => {
   if (!event.target.closest('.track-menu')) closeTrackMenu();
 });
 document.addEventListener('contextmenu', event => {
+  if (event.defaultPrevented) return;
   if (!event.target.closest('.track, input, #playing-cover')) {
     event.preventDefault();
     if (!event.target.closest('.track-menu')) closeTrackMenu();
@@ -928,7 +1051,8 @@ $('#home-brand').onclick = () => showOverview();
 for (const item of document.querySelectorAll('.sidebar [data-view]')) {
   item.onclick = () => {
     if (item.dataset.view === 'account') {
-      showAccount();
+      if (window.soundwaveAccess?.ready) $('#soundwave-account').click();
+      else showAccount();
       return;
     }
     if (item.dataset.view === 'wave') {
@@ -954,6 +1078,7 @@ for (const [genre, label] of collectionGenres) {
   $('#genres').append(button);
 }
 document.addEventListener('DOMContentLoaded', () => {
+  playerMotion.init();
   updateGenreStrip = connectHorizontalScroll($('#genres'), $('#genre-previous'), $('#genre-next'));
   updateGenreTracks = connectHorizontalScroll($('#tracks'), $('#genre-tracks-previous'), $('#genre-tracks-next'));
 });
@@ -969,11 +1094,35 @@ $('#search').onsubmit = event => {
   const query = $('#query').value.trim();
   if (query) runSearch(query);
 };
+$('#query').oninput = event => {
+  if (event.isComposing) return;
+  const query = event.target.value.trim();
+  if (query || view.name === 'search') runSearch(query, false, undefined, true);
+};
+for (const button of document.querySelectorAll('[data-search-kind]')) {
+  button.onclick = () => {
+    if (view.searchKind !== button.dataset.searchKind) runSearch($('#query').value.trim(), false, button.dataset.searchKind);
+  };
+}
+for (const button of document.querySelectorAll('[data-following-kind]')) {
+  button.onclick = () => {
+    if (account.followingMode === button.dataset.followingKind) return;
+    account.followingMode = button.dataset.followingKind;
+    loadAccountSection('following');
+  };
+}
+$('#following-refresh').onclick = () => loadAccountSection('following');
+window.addEventListener('focus', () => {
+  if (account.connected && view.name === 'account' && account.section === 'following' && !account.selected
+      && !discovery.active && !view.loading && !paging.pending && !document.hidden && !$('dialog[open]')
+      && window.scrollY < 10 && Date.now() - account.followingUpdated > 30000) loadAccountSection('following');
+});
 document.addEventListener('keydown', event => {
-  if (!event.ctrlKey || event.altKey || event.shiftKey || event.code !== 'KeyK' || $('dialog[open]')) return;
+  if (!event.ctrlKey || event.altKey || event.shiftKey || !['KeyK', 'KeyF'].includes(event.code) || $('dialog[open]')) return;
   event.preventDefault();
+  if (document.body.dataset.login === 'required') return;
   closeTrackMenu();
-  $('#query').focus();
+  $('#query').focus({preventScroll: true});
   $('#query').select();
 });
 $('#start-wave').onclick = () => {
@@ -1009,6 +1158,7 @@ function api(url, { signal, priority = false, timeout, ...request } = {}) {
     const data = await response.json();
     signal?.throwIfAborted();
     if (!response.ok) {
+      if (response.status === 401 && window.soundwaveAccess?.ready) window.soundwaveAccess.recheck();
       const error = new Error(data.error || 'SoundCloud не ответил.');
       error.status = response.status;
       error.retryable = data.retryable === true;
@@ -1044,49 +1194,70 @@ function accountMessage() {
   if (account.pending) return 'Войдите на странице SoundCloud в браузере. Библиотека загрузится автоматически.';
   if (!account.connected) return 'Подключите аккаунт, чтобы открыть лайки, плейлисты и историю.';
   if (account.busy || view.loading) return 'Загружаем библиотеку SoundCloud…';
+  if (account.section === 'following' && !account.selected && account.followingMode === 'artists') {
+    return account.followings.length || hasNextPage() ? '' : 'Здесь появятся артисты, на которых вы подписаны.';
+  }
   if (account.tracks.some(isFullTrack) || account.playlists.length || hasNextPage()) return '';
   return account.section === playlistGridSection ? 'Здесь пока нет плейлистов.' : 'На этой странице нет доступных полных треков.';
 }
 
 function clearProfile() {
+  dismissInterestNotice();
   discovery.clearAccount();
+  stopAccountPlayback();
+  setWaveProfile(null);
+  if (overview) {
+    overview.recent = [];
+    overview.playlists = [];
+    overview.related = null;
+    overview.sources = null;
+  }
   account.profileRequest?.abort();
   account.profileRequest = null;
   account.username = '';
   account.avatar = '';
+  account.followings = [];
+  account.followingMode = 'artists';
+  account.followingUpdated = 0;
   renderProfile();
 }
 
-async function loadProfile() {
-  if (!account.connected || account.profileRequest || account.username) return;
+function loadProfile() {
+  if (!account.connected || waveScope) return;
+  if (account.profileRequest) return account.profileRequest.promise;
   const request = new AbortController();
   account.profileRequest = request;
-  try {
-    const profile = await api('/api/profile', { signal: request.signal });
+  request.promise = api('/api/profile', { signal: request.signal }).then(profile => {
     if (request.signal.aborted || !account.connected) return;
+    if (profile.waveScope) setWaveProfile(profile.waveScope);
     account.username = profile.username || '';
     account.avatar = coverUrl(profile.avatar_url) || '';
     renderProfile();
-  } catch {
+    if (overview?.related) discovery.refreshRecommendations(overview);
+  }).catch(() => {
     // A missing profile must never block the library. Retry on the next visit.
-  } finally {
+  }).finally(() => {
     if (account.profileRequest === request) account.profileRequest = null;
-  }
+  });
+  return request.promise;
 }
 
 function renderProfile() {
   const name = account.connected ? account.username : '';
-  const label = name || (account.connected ? 'Мой SoundCloud' : 'Войти в SoundCloud');
+  const nickname = window.soundwaveAccess?.username;
+  const label = nickname ? 'Аккаунт soundwave · ' + nickname + (window.soundwaveVape?.enabled() ? ' · вейп' : '')
+    : name || (account.connected ? 'Мой SoundCloud' : 'Войти в SoundCloud');
   const initial = Array.from(name)[0]?.toLocaleUpperCase() || '';
-  $('#profile-name').textContent = name || 'Мой SoundCloud';
-  $('#profile-note').textContent = name ? 'Мой SoundCloud' : account.connected ? 'Библиотека' : 'Войти в аккаунт';
+  $('#profile-name').textContent = nickname || name || 'Мой SoundCloud';
+  $('#profile-note').textContent = nickname ? 'SoundCloud · ' + name : name ? 'Мой SoundCloud' : account.connected ? 'Библиотека' : 'Войти в аккаунт';
   $('.profile-button').title = label;
-  $('.profile-button').setAttribute('aria-label', name ? 'Мой SoundCloud, ' + name : label);
+  $('.profile-button').setAttribute('aria-label', !nickname && name ? 'Мой SoundCloud, ' + name : label);
   $('#profile-initial').textContent = initial;
   $('#profile-avatar .glyph').hidden = Boolean(initial);
-  $('#settings-username').textContent = name || 'soundwave';
+  $('#settings-username').textContent = nickname || name || 'soundwave';
+  $('#settings-profile').title = nickname ? 'Открыть аккаунт soundwave' : 'Открыть Мой SoundCloud';
   $('#settings-initial').textContent = initial || 'S';
-  $('#settings-account').textContent = account.connected ? 'Мой SoundCloud' : 'Войти в аккаунт';
+  $('#settings-account').textContent = nickname ? 'SoundCloud · ' + name : account.connected ? 'Мой SoundCloud' : 'Войти в аккаунт';
 
   const src = account.connected ? account.avatar : '';
   for (const host of [$('#profile-avatar'), $('#settings-avatar')]) {
@@ -1195,6 +1366,9 @@ async function loadAccountSection(section, playlist = null, append = false) {
   if (!account.connected) return;
   const signal = append ? view.task.signal : beginTask();
   const next = append ? account.next : null;
+  const following = section === 'following' && !playlist;
+  const artists = following && account.followingMode === 'artists';
+  const source = playlist ? 'playlist' : following && !artists ? 'following-tracks' : section;
   account.section = section;
   account.selected = playlist;
   account.error = '';
@@ -1204,13 +1378,22 @@ async function loadAccountSection(section, playlist = null, append = false) {
     account.next = null;
     account.tracks = [];
     account.playlists = [];
+    account.followings = [];
     render();
   }
   try {
     const data = section === playlistGridSection ? await readPlaylistGrid(signal, append)
-      : await libraryPage(playlist ? 'playlist' : section, signal, playlist?.urn, next);
+      : await libraryPage(source, signal, playlist?.urn, next);
     signal.throwIfAborted();
-    if (section === playlistGridSection) {
+    if (following) account.followingUpdated = Date.now();
+    if (artists) {
+      const previous = account.followings.length;
+      account.followings = discovery.mergeFollowings(account.followings, data.artists);
+      // A plain /me/followings array needs an inferred offset. Stop when a
+      // subsequent page repeats the same people instead of scrolling forever.
+      account.next = append && previous === account.followings.length && data.next?.key === 'offset'
+        ? null : nextCursor(data.next, paging.seen);
+    } else if (section === playlistGridSection) {
       account.playlists = data.playlists;
       account.next = data.next;
       if (data.error && data.next) paging.error = data.error;
@@ -1284,6 +1467,7 @@ async function disconnectAccount() {
   render();
   try {
     const data = await api('/api/disconnect', { method: 'POST' });
+    if (window.soundwaveAccess?.ready) return window.soundwaveAccess.reset();
     Object.assign(account, {
       connected: false, pending: false, exchanging: false, username: '', selected: null, tracks: [], playlists: [],
       next: null, loginUrl: '', error: data.revoked ? '' : 'Локальная сессия закрыта. Не удалось подтвердить отзыв доступа в SoundCloud.',
@@ -1320,13 +1504,16 @@ for (const button of document.querySelectorAll('[data-account-section]')) {
   button.onclick = () => {
     const section = button.dataset.accountSection;
     if (section === playlistGridSection) playlistPages.clear();
+    if (section === 'following') account.followingMode = 'artists';
     showAccount(section, null);
   };
 }
 $('#account-back').onclick = () => loadAccountSection(playlistGridSection);
 
 discovery.init();
-render();
-accountState().then(() => {
-  if (view.name === 'discover' && !view.task) showOverview();
-});
+if (document.body.dataset.login !== 'required') {
+  render();
+  accountState().then(() => {
+    if (view.name === 'discover' && !view.task) showOverview();
+  });
+}

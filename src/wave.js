@@ -1,8 +1,65 @@
 'use strict';
 
 let wave = null;
-const waveHistoryKey = 'soundcloud-wave-history';
-const waveHistoryLimit = 150;
+const waveHistoryLimit = 240;
+const seedHistoryLimit = 90;
+let waveScope = '';
+let waveHistory;
+let likesCursor = null;
+let hiddenTracks = new Set();
+const pendingHidden = new Map();
+
+// Only an authenticated /me result can select a namespace. A name can be
+// changed or shared, and older unscoped history has no trustworthy owner.
+function setWaveProfile(scope) {
+  const next = /^[a-f0-9]{64}$/.test(scope) ? scope : '';
+  if (next && next === waveScope) return;
+  const pending = !waveScope && next ? [...pendingHidden] : [];
+  pendingHidden.clear();
+  waveScope = next;
+  waveHistory = readWaveHistory();
+  likesCursor = null;
+  hiddenTracks = readHiddenTracks();
+  for (const [key, hidden] of pending) setTrackHidden(key, hidden);
+}
+
+// Keep explicit choices separate from the rolling history. A song title alone
+// would suppress unrelated tracks. Never persist a private link or its token.
+function recommendationKey(track) {
+  if (track.urn) return track.urn;
+  if (track.private || !track.url) return null;
+  const path = track.url.match(/^https:\/\/soundcloud\.com\/([\w-]+\/[\w-]+)\/?$/i);
+  return path ? 'path:' + path[1] : null;
+}
+
+function readHiddenTracks() {
+  if (!waveScope) return new Set();
+  try {
+    const saved = JSON.parse(localStorage.getItem('soundwave-hidden-tracks:' + waveScope) || '[]');
+    if (Array.isArray(saved)) return new Set(saved.filter(key => typeof key === 'string'));
+  } catch {}
+  return new Set();
+}
+
+function canRecommend(track) {
+  return Boolean(track) && !hiddenTracks.has(recommendationKey(track));
+}
+
+function setTrackHidden(key, hidden) {
+  if (hidden) hiddenTracks.add(key);
+  else hiddenTracks.delete(key);
+  if (!waveScope) {
+    pendingHidden.set(key, hidden);
+    return false;
+  }
+  try {
+    localStorage.setItem('soundwave-hidden-tracks:' + waveScope, JSON.stringify([...hiddenTracks]));
+    return true;
+  } catch {
+    return false; // The filter stays active in memory even if storage is full.
+  }
+}
+
 const versionLabel = /\b(?:remix|rework|remaster(?:ed)?|edit|(?:sped|speed)[ -]?up|slowed|reverb|nightcore|cover|instrumental|acoustic|live|demo|mashup|lyrics?|official (?:audio|video)|(?:original|extended) mix|feat|ft)\b|ремикс|перезалив|спид[ -]?ап|замедленн|ускоренн/iu;
 const trailingVersion = /\s+(?:sped[ -]?up|speed[ -]?up|slowed(?:\s*(?:\+|&|and)\s*reverb)?|nightcore|remix|remaster(?:ed)?|перезалив|спид[ -]?ап)$/iu;
 
@@ -35,25 +92,27 @@ function canRefillWave(session) {
 }
 
 function readWaveHistory() {
+  let saved;
   try {
-    const saved = JSON.parse(localStorage.getItem(waveHistoryKey) || 'null');
-    return {
-      songs: Array.isArray(saved?.songs) ? saved.songs.filter(song => typeof song === 'string').slice(-waveHistoryLimit) : [],
-      opener: typeof saved?.opener === 'string' ? saved.opener : '',
-    };
-  } catch {
-    return { songs: [], opener: '' };
-  }
+    if (waveScope) saved = JSON.parse(localStorage.getItem('soundcloud-wave-history:' + waveScope) || 'null');
+  } catch {}
+  const recent = (values, max) => Array.isArray(values)
+    ? values.slice(-max).filter(value => typeof value === 'string') : [];
+  return {
+    songs: recent(saved?.songs, waveHistoryLimit),
+    seeds: recent(saved?.seeds, seedHistoryLimit),
+    opener: typeof saved?.opener === 'string' ? saved.opener : '',
+  };
 }
 
 function saveWaveHistory(session, tracks, opening) {
   const songs = new Set(tracks.filter(track => !track.private).map(songKey));
-  if (!songs.size) return;
   const history = session.history;
   history.songs = [...history.songs.filter(song => !songs.has(song)), ...songs].slice(-waveHistoryLimit);
-  if (opening && !tracks[0].private) history.opener = songKey(tracks[0]);
+  if (opening && tracks.length && !tracks[0].private) history.opener = songKey(tracks[0]);
+  if (!waveScope || session.scope !== waveScope) return;
   try {
-    localStorage.setItem(waveHistoryKey, JSON.stringify(history));
+    localStorage.setItem('soundcloud-wave-history:' + waveScope, JSON.stringify(history));
   } catch {
     // The current wave can still play when local storage is unavailable.
   }
@@ -89,9 +148,57 @@ async function playlistSeeds(section, signal) {
       if (error.status === 404) return { tracks: [] };
       throw error;
     });
-    if (data.tracks.length) return data.tracks;
+    if (data.tracks.some(canRecommend)) return data.tracks;
   }
   return [];
+}
+
+async function likedSeeds(signal) {
+  const first = await libraryPage('likes', signal);
+  signal.throwIfAborted();
+  if (!first.next) {
+    likesCursor = null;
+    return first.tracks;
+  }
+  // Keep the newest likes and rotate a single older page per start. Cursors
+  // are short lived and stay in memory only for this account.
+  const cursor = likesCursor || first.next;
+  const more = await libraryPage('likes', signal, null, cursor).catch(error => {
+    if (error.status === 401 || error.status === 429) throw error;
+    return {};
+  });
+  signal.throwIfAborted();
+  likesCursor = more.next || null;
+  return first.tracks.concat(more.tracks || []);
+}
+
+function chooseWaveSeeds(session, groups) {
+  const last = new Map(session.history.seeds.map((urn, i) => [urn, i]));
+  const pool = [];
+  const available = shuffleItems(groups.map(group => shuffleItems(group.map(normalizeTrack)
+    .filter(track => track?.urn && canRecommend(track)))));
+  const count = Math.max(0, ...available.map(group => group.length));
+  for (let i = 0; i < count; i++) {
+    for (const group of available) {
+      const track = group[i];
+      if (!track || session.seenUrns.has(track.urn)) continue;
+      rememberWaveTrack(session, track);
+      pool.push(track);
+    }
+  }
+  // Stable sorting preserves the randomized interleaving among unused seeds.
+  pool.sort((a, b) => (last.get(a.urn) ?? -1) - (last.get(b.urn) ?? -1));
+  const artists = new Set();
+  const deferred = [];
+  for (const track of pool) {
+    const key = artistKey(track);
+    if (artists.has(key)) deferred.push(track);
+    else {
+      artists.add(key);
+      addWaveSeed(session, track.urn, track.private);
+    }
+  }
+  for (const track of deferred) addWaveSeed(session, track.urn, track.private);
 }
 
 async function startWave() {
@@ -99,12 +206,12 @@ async function startWave() {
     showAccount();
     return;
   }
+  const previous = playback.queue[playback.index];
   stopPlayback();
-  const history = readWaveHistory();
   const session = {
     controller: new AbortController(), sources: [], seeded: new Set(), seedIndex: 0,
     seenUrns: new Set(), seenSongs: new Set(), queue: [], refill: null, busy: true, message: '',
-    history, recentSongs: new Set(history.songs),
+    history: null, recentSongs: new Set(),
   };
   wave = session;
   playback.queue = session.queue;
@@ -112,22 +219,27 @@ async function startWave() {
   const { signal } = session.controller;
   render(true);
   try {
-    const [likes, own, saved] = await Promise.all([
-      libraryPage('likes', signal).then(data => data.tracks),
+    if (!waveScope) await loadProfile();
+    signal.throwIfAborted();
+    session.scope = waveScope;
+    session.history = waveHistory ||= readWaveHistory();
+    session.recentSongs = new Set(session.history.songs);
+    if (previous) session.recentSongs.add(songKey(previous));
+    if (typeof overview !== 'undefined') {
+      for (const track of overview?.recent || []) session.recentSongs.add(songKey(track));
+    }
+    const results = await Promise.allSettled([
+      likedSeeds(signal),
       playlistSeeds('playlists', signal),
       playlistSeeds('liked-playlists', signal),
     ]);
     signal.throwIfAborted();
-    const groups = shuffleItems([likes, own, saved].map(tracks =>
-      shuffleItems(tracks.map(normalizeTrack).filter(track => track?.urn))));
-    for (const track of groups.flat()) rememberWaveTrack(session, track);
-    const seedCount = Math.max(...groups.map(group => group.length));
-    for (let index = 0; index < seedCount; index++) {
-      for (const group of groups) {
-        addWaveSeed(session, group[index]?.urn);
-      }
-    }
+    const errors = results.filter(r => r.status === 'rejected').map(r => r.reason);
+    const stop = errors.find(error => error.status === 401 || error.status === 429);
+    if (stop) throw stop;
+    chooseWaveSeeds(session, results.filter(r => r.status === 'fulfilled').map(r => r.value));
     if (!session.sources.length) {
+      if (errors.length) throw errors[0];
       session.message = 'Добавьте лайки или треки в плейлисты SoundCloud, чтобы собрать волну.';
       return;
     }
@@ -143,15 +255,17 @@ async function startWave() {
   }
 }
 
-function addWaveSeed(session, urn) {
-  if (!urn || session.seeded.has(urn)) return;
+function addWaveSeed(session, urn, isPrivate = false) {
+  if (!urn || hiddenTracks.has(urn) || session.seeded.has(urn)) return;
   session.seeded.add(urn);
-  session.sources.push({ urn, next: null, pages: new Set() });
+  session.sources.push({ urn, isPrivate, next: null, pages: new Set() });
 }
 
 function nextWaveSource(session) {
+  while (session.sources.length && hiddenTracks.has(session.sources[0].urn)) session.sources.shift();
   while (!session.sources.length && session.seedIndex < session.queue.length) {
-    addWaveSeed(session, session.queue[session.seedIndex++].urn);
+    const track = session.queue[session.seedIndex++];
+    addWaveSeed(session, track.urn, track.private);
   }
   return session.sources[0];
 }
@@ -161,12 +275,17 @@ function addWaveBatch(session, batches) {
   const max = Math.max(0, ...batches.map(batch => batch.length));
   for (let index = 0; index < max; index++) {
     for (const batch of batches) {
-      if (batch[index]) ordered.push(batch[index]);
+      // Preferences can change while the other batches are in flight.
+      if (canRecommend(batch[index])) ordered.push(batch[index]);
     }
   }
 
   const fresh = ordered.filter(track => !session.recentSongs.has(songKey(track)));
   const candidates = fresh.length ? fresh : ordered;
+  if (!fresh.length) {
+    const recency = new Map([...session.recentSongs].map((song, i) => [song, i]));
+    candidates.sort((a, b) => recency.get(songKey(a)) - recency.get(songKey(b)));
+  }
   const opening = session.queue.length === 0;
   if (opening && candidates.length > 1) {
     const previous = candidates.findIndex(track => songKey(track) === session.history.opener);
@@ -176,7 +295,8 @@ function addWaveBatch(session, batches) {
   const recentArtists = session.queue.slice(-3).map(artistKey);
   const artistCounts = new Map();
   const accepted = [];
-  while (candidates.length) {
+  const limit = Math.min(14, Math.ceil(ordered.length / 2));
+  while (candidates.length && accepted.length < limit) {
     const eligible = track => (artistCounts.get(artistKey(track)) || 0) < 2;
     let index = candidates.findIndex(track => eligible(track) && !recentArtists.includes(artistKey(track)));
     if (index < 0) index = candidates.findIndex(eligible);
@@ -216,16 +336,30 @@ async function collectWaveBatch(session) {
   const batches = [];
   const songKeys = new Set();
   const urns = new Set();
-  let hasNewSongs = false;
+  let fresh = 0;
+  let lastError;
   try {
-    for (let request = 0; request < 6 && (request < 3 || !hasNewSongs); request++) {
+    for (let request = 0; request < 6 && (request < 3 || fresh < 6); request++) {
       const source = nextWaveSource(session);
       if (!source) break;
       const query = new URLSearchParams({ urn: source.urn });
       if (source.next) query.set(source.next.key, source.next.value);
-      const data = await api('/api/related?' + query, { signal });
+      let data;
+      try {
+        data = await api('/api/related?' + query, { signal });
+      } catch (error) {
+        if (signal.aborted || error.status === 401 || error.status === 429 || !error.status) throw error;
+        lastError = error;
+        session.sources.shift();
+        continue;
+      }
       signal.throwIfAborted();
       session.sources.shift();
+      if (hiddenTracks.has(source.urn)) continue;
+      if (!source.isPrivate && !source.next) {
+        const seeds = session.history.seeds || [];
+        session.history.seeds = [...seeds.filter(id => id !== source.urn), source.urn].slice(-seedHistoryLimit);
+      }
       if (data.next) {
         const page = data.next.key + ':' + data.next.value;
         if (!source.pages.has(page)) {
@@ -235,18 +369,19 @@ async function collectWaveBatch(session) {
         }
       }
       const batch = [];
-      for (const track of data.tracks.map(normalizeTrack).filter(isFullTrack)) {
+      for (const track of data.tracks.map(normalizeTrack)) {
+        if (!canRecommend(track) || !isFullTrack(track)) continue;
         const key = songKey(track);
         if (session.seenUrns.has(track.urn) || urns.has(track.urn)
           || session.seenSongs.has(key) || songKeys.has(key)) continue;
         if (track.urn) urns.add(track.urn);
         songKeys.add(key);
-        if (!session.recentSongs.has(key)) hasNewSongs = true;
+        if (!session.recentSongs.has(key)) fresh++;
         batch.push(track);
       }
       if (batch.length) batches.push(shuffleItems(batch));
     }
-    if (!batches.length) session.message = 'SoundCloud пока не нашёл новых полных треков для волны.';
+    if (!batches.length) session.message = lastError?.message || 'SoundCloud пока не нашёл новых полных треков для волны.';
   } catch (error) {
     if (!signal.aborted) session.message = error.message;
   } finally {

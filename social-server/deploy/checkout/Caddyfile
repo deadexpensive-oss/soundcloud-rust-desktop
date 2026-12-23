@@ -1,0 +1,82 @@
+{
+	admin off
+	persist_config off
+	auto_https disable_redirects
+	default_sni {$CHECKOUT_IP}
+	servers {
+		protocols h1 h2
+		max_header_size 12KB
+		timeouts {
+			read_header 5s
+			read_body 8s
+			write 12s
+			idle 15s
+		}
+	}
+	log {
+		level INFO
+		exclude http.log.access http.log.error
+	}
+}
+
+# Only ACME HTTP-01 challenges are handled on the public HTTP listener.
+http://:80 {
+	bind 0.0.0.0
+	respond 404
+}
+
+# Incoming TLS is transparently forwarded from the VPS's existing port 443.
+https://{$CHECKOUT_IP}:9443 {
+	bind 127.0.0.1
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+			profile shortlived
+			disable_tlsalpn_challenge
+		}
+	}
+	header {
+		-Server
+		Cache-Control no-store
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+	}
+	@notify {
+		method POST
+		expression `{http.request.uri} == "/billing/robokassa/result"`
+		header Content-Type application/x-www-form-urlencoded*
+	}
+	@success {
+		method GET
+		path /billing/robokassa/success
+	}
+	@fail {
+		method GET
+		path /billing/robokassa/fail
+	}
+	route {
+		request_body {
+			max_size 8192
+		}
+		handle @notify {
+			rewrite * /billing/robokassa/result?
+		}
+		handle @success {
+			rewrite * /billing/robokassa/success?
+		}
+		handle @fail {
+			rewrite * /billing/robokassa/fail?
+		}
+		handle {
+			respond 404
+		}
+		reverse_proxy https://{$CHECKOUT_IP}:8443 {
+			header_up Host {$CHECKOUT_IP}:8443
+			transport http {
+				tls_trust_pool file /etc/soundwave-checkout/social-ca.pem
+				dial_timeout 2s
+				response_header_timeout 6s
+			}
+		}
+	}
+}

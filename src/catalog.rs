@@ -8,6 +8,7 @@ use std::{
 use hyper_util::client::proxy::matcher::Matcher;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use ureq::http::Method;
 use url::Url;
 use wry::{http::Request, RequestAsyncResponder};
@@ -19,6 +20,7 @@ use crate::{
 
 mod authorization;
 mod discovery;
+mod social;
 use discovery::{Discover, Follow};
 mod network;
 mod playback;
@@ -34,6 +36,7 @@ const API: &str = "https://api.soundcloud.com";
 pub struct Catalog {
     jobs: Option<SyncSender<Job>>,
     network: network::Settings,
+    social: social::Client,
 }
 
 struct Job {
@@ -42,6 +45,7 @@ struct Job {
 }
 
 enum Route {
+    LinkSoundwave,
     Status,
     Login,
     CancelLogin,
@@ -56,6 +60,7 @@ enum Route {
 
 #[derive(Clone, Copy)]
 enum Resource {
+    RoomTrack(u64),
     Discover(Discover),
     Search,
     Trending,
@@ -77,6 +82,9 @@ struct NextPage {
 struct Api {
     transport: network::Transport,
     auth: Authorization,
+    social: social::Client,
+    member: Option<social::Member>,
+    checked_scope: Option<String>,
     path: PathBuf,
     account: Option<Session>,
     guest: Option<Session>,
@@ -116,6 +124,15 @@ fn request_config(proxy: Option<ureq::Proxy>) -> ureq::config::Config {
 }
 
 impl Catalog {
+    pub fn icon_access(&self) -> impl Fn() -> bool + 'static {
+        let social = self.social.clone();
+        move || social.member().is_some_and(|member| member.premium())
+    }
+
+    pub(crate) fn requires_login(&self) -> bool {
+        social::required()
+    }
+
     pub(crate) fn media_route(&self) -> MediaRoute {
         self.network.media_route()
     }
@@ -123,6 +140,7 @@ impl Catalog {
     pub fn open(directory: PathBuf) -> io::Result<Self> {
         let proxy = Matcher::from_system();
         let network = network::Settings::open(&directory);
+        let social = social::Client::open(directory.clone());
         let jobs = if let Some(auth) = Authorization::load(&directory, &proxy)? {
             fs::create_dir_all(&directory)?;
             let session_lock = fs::OpenOptions::new()
@@ -136,15 +154,23 @@ impl Catalog {
             })?;
             let (send, receive) = mpsc::sync_channel::<Job>(3);
             let transport = network.transport(&proxy);
+            let identity = social.clone();
             std::thread::Builder::new()
                 .name("soundcloud-api".into())
                 .spawn(move || {
                     let _session_lock = session_lock;
                     let path = directory.join("account.dat");
-                    let account = Session::load(&path, auth.session_key());
+                    let account = if social::required() {
+                        None
+                    } else {
+                        Session::load(&path, auth.session_key())
+                    };
                     let mut api = Api {
                         transport,
                         auth,
+                        social: identity,
+                        member: None,
+                        checked_scope: None,
                         path,
                         account,
                         guest: None,
@@ -155,6 +181,7 @@ impl Catalog {
 
                     loop {
                         let job = if api.pending.is_some() || api.login_exchange.is_some() {
+                            api.sync_member();
                             api.poll_login();
                             match receive.recv_timeout(Duration::from_millis(150)) {
                                 Ok(job) => job,
@@ -172,10 +199,20 @@ impl Catalog {
         } else {
             None
         };
-        Ok(Self { jobs, network })
+        Ok(Self {
+            jobs,
+            network,
+            social,
+        })
     }
 
     pub fn handle(&self, request: &Request<Vec<u8>>, responder: RequestAsyncResponder) {
+        if request.uri().path().starts_with("/api/social/")
+            && request.uri().path() != "/api/social/link"
+        {
+            self.social.handle(request, responder);
+            return;
+        }
         if let Some(path) = request.uri().path().strip_prefix("/artwork/") {
             self.network.artwork(path, responder);
             return;
@@ -201,7 +238,16 @@ impl Catalog {
             return;
         };
 
-        let Some(route) = parse_route(request) else {
+        let route = if request.uri().path() == "/api/social/link"
+            && request.method() == "POST"
+            && request.uri().query().is_none()
+            && request.body() == b"{}"
+        {
+            Some(Route::LinkSoundwave)
+        } else {
+            parse_route(request)
+        };
+        let Some(route) = route else {
             fail(responder, 400, "Неизвестный или некорректный запрос.");
             return;
         };
@@ -218,6 +264,33 @@ impl Catalog {
 }
 
 impl Api {
+    fn sync_member(&mut self) {
+        if !social::required() {
+            return;
+        }
+        let member = self.social.member();
+        let changed = self.member.as_ref().map(social::Member::session)
+            != member.as_ref().map(social::Member::session);
+        let unlinked = self.member.as_ref().is_some_and(|m| m.linked.is_some())
+            && member.as_ref().is_some_and(|m| m.linked.is_none());
+        if changed || unlinked {
+            self.cancel_login();
+            self.account = None;
+            self.checked_scope = None;
+            if let Some(next) = &member {
+                self.path = next.path(self.path.parent().expect("account directory"));
+                self.account = Session::load(&self.path, self.auth.session_key());
+            }
+        }
+        self.member = member;
+    }
+
+    fn profile_matches(&self) -> bool {
+        self.account.is_some()
+            && self.checked_scope.is_some()
+            && self.member.as_ref().and_then(|m| m.linked.as_ref()) == self.checked_scope.as_ref()
+    }
+
     fn update_network(&mut self) {
         let system_proxy = Matcher::from_system();
         self.transport.refresh(&system_proxy);
@@ -225,6 +298,29 @@ impl Api {
     }
 
     fn handle(&mut self, Job { route, responder }: Job) {
+        self.sync_member();
+        if social::required() {
+            if self.member.is_none() {
+                fail(responder, 401, "Войдите в soundwave заново.");
+                return;
+            }
+            if !matches!(
+                route,
+                Route::Status
+                    | Route::Login
+                    | Route::CancelLogin
+                    | Route::Disconnect
+                    | Route::LinkSoundwave
+                    | Route::Resource {
+                        kind: Resource::Profile,
+                        ..
+                    }
+            ) && !self.profile_matches()
+            {
+                fail(responder, 401, "Подключите свой профиль SoundCloud.");
+                return;
+            }
+        }
         if self.auth.hosted()
             && self.account.is_none()
             && !matches!(
@@ -240,6 +336,26 @@ impl Api {
             return;
         }
         match route {
+            Route::LinkSoundwave => {
+                let Some(member) = &self.member else {
+                    fail(responder, 401, "unauthorized");
+                    return;
+                };
+                if member.linked.is_some() {
+                    fail(responder, 409, "soundcloud_mismatch");
+                    return;
+                }
+                let owner = member.clone();
+                if self.account.is_none() || self.checked_scope.is_none() {
+                    fail(responder, 403, "soundcloud_required");
+                    return;
+                }
+                self.update_network();
+                match self.authorization(true, false) {
+                    Ok(header) => self.social.link(owner, header, responder),
+                    Err(_) => fail(responder, 403, "soundcloud_required"),
+                }
+            }
             Route::Status => reply(
                 responder,
                 200,
@@ -385,8 +501,16 @@ impl Api {
                     return;
                 }
                 match self.get_resource(&url, kind) {
-                    Ok(result) => reply(responder, 200, result),
-                    Err(error) if matches!(kind, Resource::Search) && search_can_retry(&error) => {
+                    Ok(result) => {
+                        if matches!(kind, Resource::Profile) {
+                            self.checked_scope = result["waveScope"].as_str().map(str::to_owned);
+                        }
+                        reply(responder, 200, result)
+                    }
+                    Err(error)
+                        if (matches!(kind, Resource::Search) || url.path() == "/playlists")
+                            && search_can_retry(&error) =>
+                    {
                         reply(
                             responder,
                             503,
@@ -445,6 +569,7 @@ impl Api {
     }
 
     fn finish_login(&mut self, result: Result<Token, ureq::Error>) {
+        self.checked_scope = None;
         match result {
             Ok(token) => {
                 let session = Session::new(self.auth.session_key(), token);
@@ -487,6 +612,16 @@ impl Api {
             }
             result => result?,
         };
+        if let Resource::RoomTrack(expected) = kind {
+            let item = track(&result)
+                .filter(|v| {
+                    v["public"] == true
+                        && v["private"] == false
+                        && v["urn"] == format!("soundcloud:tracks:{expected}")
+                })
+                .ok_or(ureq::Error::StatusCode(404))?;
+            return Ok(json!({ "track": item }));
+        }
         if let Resource::Discover(request) = kind {
             return Ok(request.response(url, &result));
         }
@@ -628,6 +763,7 @@ impl Api {
 
     fn disconnect(&mut self, responder: RequestAsyncResponder) {
         self.cancel_login();
+        self.checked_scope = None;
         if let Err(error) = fs::remove_file(&self.path) {
             if error.kind() != io::ErrorKind::NotFound {
                 fail(
@@ -690,9 +826,16 @@ fn track(value: &Value) -> Option<Value> {
     {
         url.query_pairs_mut().append_pair("secret_token", secret);
     }
+    // Some lists still return only the numeric ID for the same recording.
+    let urn = item
+        .get("urn")
+        .and_then(Value::as_str)
+        .and_then(|urn| urn_id(urn, "soundcloud:tracks:"))
+        .or_else(|| item.get("id")?.as_u64().filter(|id| *id != 0))
+        .map(|id| format!("soundcloud:tracks:{id}"));
     Some(json!({
         "url": url.as_str(),
-        "urn": item.get("urn"),
+        "urn": urn,
         "title": item.get("title")?.as_str()?,
         "artist": item.pointer("/user/username").and_then(Value::as_str),
         "artistInfo": item.get("user").and_then(discovery::artist),
@@ -706,6 +849,9 @@ fn track(value: &Value) -> Option<Value> {
         "duration": item.get("duration"),
         "access": item.get("access"),
         "streamable": item.get("streamable"),
+        "bpm": item.get("bpm").and_then(Value::as_f64).filter(|v| (20.0..=400.0).contains(v)),
+        "keySignature": item.get("key_signature").and_then(Value::as_str).filter(|v| v.len() <= 32 && !v.contains(char::is_control)),
+        "public": item.get("sharing").and_then(Value::as_str) == Some("public"),
         "private": item.get("sharing").and_then(Value::as_str) == Some("private") || url.query_pairs().any(|(key, _)| key == "secret_token"),
     }))
 }
@@ -735,14 +881,19 @@ fn playlist(value: &Value) -> Option<Value> {
     }))
 }
 
-// Only pass the public display fields to the player. A private profile response
-// also contains fields that should never reach the WebView.
+// The cache namespace depends on the SoundCloud user, never on a display
+// name, OAuth application, access token or shared relay.
 fn player_profile(user: &Value) -> Value {
     let avatar = public_image(user.get("avatar_url"));
-    json!({
+    let mut profile = json!({
         "username": user.get("username").and_then(Value::as_str),
         "avatar_url": avatar,
-    })
+    });
+    if let Some(id) = discovery::user_id(user) {
+        let scope = Sha256::digest(format!("soundwave:recommendations:v1:{id}"));
+        profile["waveScope"] = json!(format!("{scope:x}"));
+    }
+    profile
 }
 
 fn public_image(image: Option<&Value>) -> Option<String> {
@@ -814,6 +965,13 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
             .map(|(_, value)| value.as_ref())
     };
     let (path, kind) = match path {
+        "/api/room-track" => {
+            let id = urn_id(param("urn")?, "soundcloud:tracks:")?;
+            return Some(Route::Resource {
+                url: Url::parse(&format!("{API}/tracks/soundcloud:tracks:{id}")).ok()?,
+                kind: Resource::RoomTrack(id),
+            });
+        }
         "/api/status" => return Some(Route::Status),
         "/api/stream" => {
             return Some(Route::Stream(StreamRequest::new(
@@ -826,7 +984,11 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         }
         "/api/resolve" => return Some(Route::Resolve(StreamRequest::new(param("url")?, None, 0)?)),
         "/api/explore" => Discover::route(param("kind")?, param("urn"), param("q"))?,
-        "/api/catalog" => ("/tracks".to_owned(), Resource::Search),
+        "/api/catalog" => match param("kind") {
+            None | Some("tracks") => ("/tracks".to_owned(), Resource::Search),
+            Some("playlists") => Discover::route("playlists", None, param("q"))?,
+            _ => return None,
+        },
         "/api/trending" => {
             let genre = param("genre")?;
             match genre {
@@ -884,7 +1046,11 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
             "likes" => ("/me/likes/tracks".to_owned(), Resource::Tracks),
             "history" => ("/me/recently-played/tracks".to_owned(), Resource::Tracks),
             "uploads" => ("/me/tracks".to_owned(), Resource::Tracks),
-            "following" => ("/me/followings/tracks".to_owned(), Resource::Tracks),
+            "following" => (
+                "/me/followings".to_owned(),
+                Resource::Discover(Discover::Followings),
+            ),
+            "following-tracks" => ("/me/followings/tracks".to_owned(), Resource::Tracks),
             "playlists" => ("/me/playlists".to_owned(), Resource::Playlists),
             "liked-playlists" => ("/me/likes/playlists".to_owned(), Resource::Playlists),
             "liked-system-playlists" => {
@@ -918,8 +1084,10 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         _ => return None,
     };
     let mut url = Url::parse(&format!("{API}{path}")).ok()?;
+    let queue_page =
+        param("queue") == Some("1") && path.starts_with("/playlists/") && path.ends_with("/tracks");
     if let Resource::Discover(request) = kind {
-        request.configure(&mut url, param("q"));
+        request.configure(&mut url, param("q"), queue_page);
     } else if !matches!(
         kind,
         Resource::Profile | Resource::LikeStates | Resource::SystemPlaylistTracks
@@ -927,7 +1095,8 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
         && !path.starts_with("/system-playlists/")
     {
         let limit = match kind {
-            Resource::Related => "8",
+            Resource::Tracks if queue_page => "100",
+            Resource::Related => "18",
             Resource::PlaylistCover => "5",
             _ => "30",
         };
@@ -937,7 +1106,7 @@ fn parse_route(request: &Request<Vec<u8>>) -> Option<Route> {
     }
     if matches!(kind, Resource::Search) {
         let query = param("q")?.trim();
-        if query.is_empty() || query.chars().count() > 160 {
+        if query.is_empty() || query.chars().count() > 160 || query.chars().any(char::is_control) {
             return None;
         }
         url.query_pairs_mut().append_pair("q", query);
@@ -1046,17 +1215,45 @@ mod profile_tests {
     use super::*;
 
     #[test]
-    fn only_display_name_and_public_avatar_reach_the_player() {
+    fn track_identity_matches_across_catalog_and_library() {
+        let mut item = json!({
+            "title": "Sky", "access": "playable", "id": 721,
+            "permalink_url": "https://soundcloud.com/artist/sky"
+        });
+        let from_library = track(&json!({"track": item})).unwrap();
+        assert_eq!(from_library["urn"], "soundcloud:tracks:721");
+        item["urn"] = json!("soundcloud:tracks:721");
+        item["id"] = Value::Null;
+        assert_eq!(track(&item).unwrap()["urn"], from_library["urn"]);
+        item["urn"] = json!("soundcloud:tracks:0");
+        assert!(track(&item).unwrap()["urn"].is_null());
+    }
+
+    #[test]
+    fn profile_scopes_are_stable_across_renames_and_do_not_expose_the_account() {
         let user = json!({
             "username": "Луна",
             "avatar_url": "https://i1.sndcdn.com/avatars-abc-large.jpg?size=98#preview",
             "email": "unused@example.invalid",
             "id": 42,
         });
+        let profile = player_profile(&user);
+        assert_eq!(profile["username"], "Луна");
         assert_eq!(
-            player_profile(&user),
-            json!({"username": "Луна", "avatar_url": "https://i1.sndcdn.com/avatars-abc-large.jpg"})
+            profile["avatar_url"],
+            "https://i1.sndcdn.com/avatars-abc-large.jpg"
         );
+        assert_eq!(profile.as_object().unwrap().len(), 3);
+        assert_eq!(profile["waveScope"].as_str().unwrap().len(), 64);
+        assert_eq!(
+            profile["waveScope"],
+            player_profile(&json!({"urn":"soundcloud:users:42","username":"other"}))["waveScope"]
+        );
+        assert_ne!(
+            profile["waveScope"],
+            player_profile(&json!({"id":43,"username":"Луна"}))["waveScope"]
+        );
+        assert!(player_profile(&json!({"id":0})).get("waveScope").is_none());
     }
 
     #[test]

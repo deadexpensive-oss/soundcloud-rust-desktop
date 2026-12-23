@@ -70,6 +70,11 @@ impl Updater {
     }
 
     pub fn handle(&mut self, event: Event, webview: &WebView) -> bool {
+        // A portable test client must not offer a public installer that
+        // switches it to a different account and room service.
+        if option_env!("SOUNDWAVE_PRIVATE_BUILD") == Some("1") {
+            return false;
+        }
         let send = |value: Value| {
             let _ = webview.evaluate_script(&format!("window.soundwaveUpdate?.({value})"));
         };

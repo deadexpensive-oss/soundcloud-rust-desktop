@@ -230,6 +230,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const level = $('#settings-volume');
   const volume = $('#volume');
   const network = setupNetworkSettings(dialog, dirty);
+  const mix = window.soundwaveMix?.settings(dirty);
+  const palette = window.soundwaveVape;
+  palette.connect(dirty);
+  const names = window.soundwaveNames;
+  names.connect(dirty);
   const panels = [...dialog.querySelectorAll('[data-panel]')];
   let page = 'network';
   let initialVolume;
@@ -257,12 +262,14 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     dialog.close();
-    showAccount();
+    if (window.soundwaveAccess?.ready) $('#soundwave-account').click();
+    else showAccount();
   };
+  $('#vape-manage').onclick = () => $('#settings-profile').click();
   function dirty() {
     message.hidden = true;
     $('#settings-level').textContent = level.value + '%';
-    submit.hidden = !(network.changed() || theme.checked !== holidayEnabled ||
+    submit.hidden = !(network.changed() || mix?.changed() || palette.changed() || names.changed() || theme.checked !== holidayEnabled ||
       enabled.checked !== (discordSettings?.enabled ?? true) || level.value !== initialVolume ||
       (!defaultDiscordId && input.value.trim() !== (discordSettings?.id || '')));
   }
@@ -283,7 +290,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function updateSnowVisibility() {
-    snow.hidden = document.hidden || $('#update-dialog').open || !document.body.classList.contains('holiday-theme');
+    snow.hidden = document.body.dataset.login === 'required' || document.hidden || $('#update-dialog').open || !document.body.classList.contains('holiday-theme');
     if (snow.hidden || reducedMotion.matches) {
       clearInterval(snowTimer);
       snowTimer = undefined;
@@ -306,6 +313,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   applyTheme(holidayEnabled);
+  window.addEventListener('soundwave-ready', updateSnowVisibility, {once:true});
   document.addEventListener('visibilitychange', updateSnowVisibility);
   $('#update-dialog').addEventListener('toggle', updateSnowVisibility);
   reducedMotion.addEventListener('change', updateSnowVisibility);
@@ -314,7 +322,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!snow.hidden) drawSnow();
   });
   theme.onchange = () => applyTheme(theme.checked);
-  dialog.addEventListener('close', () => applyTheme(holidayEnabled));
+  dialog.addEventListener('close', () => {
+    applyTheme(holidayEnabled);
+    palette.cancel();
+    names.cancel();
+  });
 
   playerFetch('/discord/presence').then(response => response.json()).then(data => {
     if (discordClientId.test(data.application_id)) {
@@ -334,8 +346,9 @@ document.addEventListener('DOMContentLoaded', () => {
     enabled.checked = discordSettings?.enabled ?? true;
     theme.checked = holidayEnabled;
     level.value = initialVolume = volume.value;
+    mix?.open();
     message.hidden = true;
-    showPanel(page);
+    showPanel(document.body.dataset.login === 'required' ? 'network' : page);
     network.open();
     dirty();
     dialog.showModal();
@@ -366,11 +379,16 @@ document.addEventListener('DOMContentLoaded', () => {
       if (network.changed() && page !== 'network') showPanel('network');
       networkChanged = await network.save();
       if (networkChanged === null) return;
+      if (names.changed()) {
+        $('#name-options').inert = $('#icon-options').inert = true;
+        await names.save();
+      }
     } catch (error) {
-      message.textContent = error.message;
+      message.textContent = error.message || 'Не удалось сохранить оформление. Проверь подключение.';
       message.hidden = false;
       return;
     } finally {
+      $('#name-options').inert = $('#icon-options').inert = false;
       submit.disabled = false;
     }
     if (!dialog.open) return;
@@ -383,6 +401,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (discordChanged) discordSettings = { enabled: enabled.checked, id };
     holidayEnabled = theme.checked;
     try {
+      palette.save();
+      mix?.save();
       if (discordChanged) localStorage.setItem(discordSettingsKey, JSON.stringify(discordSettings));
       if (themeChanged) localStorage.setItem(holidayThemeKey, holidayEnabled ? 'on' : 'off');
     } catch {
@@ -393,7 +413,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (discordChanged) refreshDiscordActivity();
     dialog.close();
-    if (networkChanged) {
+    if (networkChanged && document.body.dataset.login !== 'required') {
       if (view.name === 'discover' && account.connected) showOverview();
       else if (view.name === 'account' && account.connected) showAccount();
       else if (view.name === 'search' && view.message) runSearch(view.search);

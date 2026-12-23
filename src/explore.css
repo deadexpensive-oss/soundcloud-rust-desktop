@@ -77,15 +77,6 @@ small.card-caption { color: #858585; font-size: 12px; }
 .artist-card .shelf-cover { border-radius: 50%; }
 .artist-card .shelf-cover:not(:has(img))::before { --symbol: url('/settings/user.svg'); width: 34%; height: 34%; color: #555; }
 .music-card[data-playback] .shelf-cover img { opacity: .45; }
-.music-card[data-playback] .shelf-cover::after {
-  content: '';
-  position: absolute;
-  width: 22%;
-  aspect-ratio: 1;
-  background: white;
-  mask: url('/ui/waveform-fill.svg') center / contain no-repeat;
-}
-.music-card[data-playback="paused"] .shelf-cover::after { mask-image: url('/ui/play-fill.svg'); }
 
 /* Chart order runs down each column, independent of the window width. */
 .music-list.ranked {

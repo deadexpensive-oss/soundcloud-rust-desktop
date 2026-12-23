@@ -1,0 +1,63 @@
+[Unit]
+Description=soundwave accounts and listening rooms
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=soundwave-social
+Group=soundwave-social
+WorkingDirectory=/opt/soundwave-social/current
+StateDirectory=soundwave-social
+StateDirectoryMode=0700
+UMask=0077
+LoadCredential=server.key:/etc/soundwave-social/server.key
+LoadCredential=server.crt:/etc/soundwave-social/server.crt
+LoadCredentialEncrypted=mail.key:/etc/soundwave-social/mail.cred
+Environment=SOUNDWAVE_MAIL_KEY_FILE=%d/mail.key
+EnvironmentFile=/etc/soundwave-social/mail.env
+Environment=SOUNDWAVE_TLS_KEY=%d/server.key
+Environment=SOUNDWAVE_TLS_CERT=%d/server.crt
+Environment=SOUNDWAVE_REQUIRE_LINK=1
+Environment=SOUNDWAVE_DB=/var/lib/soundwave-social/users.sqlite
+EnvironmentFile=/etc/soundwave-social/listen.env
+Environment=PORT=8443 TRUST_PROXY=0 NODE_ENV=production
+Environment=LD_LIBRARY_PATH=/opt/soundwave-social/runtime
+ExecStart=/opt/soundwave-social/runtime/node --max-old-space-size=128 --max-semi-space-size=4 --disable-proto=throw server.mjs
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=30
+Nice=5
+CPUQuota=75%
+MemoryHigh=320M
+MemoryMax=448M
+LimitNOFILE=2048
+LimitCORE=0
+TasksMax=48
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @reboot @swap @raw-io @obsolete @privileged @debug
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

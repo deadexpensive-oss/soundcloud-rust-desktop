@@ -3,6 +3,7 @@
 // The web interface owns the queue. Windows owns the audio stream and system volume session.
 class WindowsAudio extends EventTarget {
   #id = 0;
+  #serial = 0;
   #position = 0;
   // Slider position, converted to linear gain by the native player.
   #volume = 0;
@@ -32,15 +33,40 @@ class WindowsAudio extends EventTarget {
     this.#send('volume', { volume });
   }
 
-  open(url, position, track) {
+  #metadata(track) {
     const title = track.private ? 'soundwave' : track.title.slice(0, 512).toWellFormed();
     const artist = track.private ? '' : track.artist.slice(0, 512).toWellFormed();
-    this.#send('load', { url, position, volume: this.#volume, title, artist });
+    return { title, artist };
+  }
+
+  open(url, position, track) {
+    this.#send('load', { url, position, volume: this.#volume, ...this.#metadata(track) });
+  }
+
+  prepareMix(url) {
+    // Never reuse a cancelled player's id. Delayed decoder events can arrive
+    // long after the provisional track has left the queue.
+    const id = ++this.#serial;
+    this.#send('mix_prepare', { next_id: id, url });
+    return id;
+  }
+
+  startMix(id) { this.#send('mix_start', { next_id: id }); }
+  cancelMix() { this.#send('mix_cancel'); }
+
+  commitMix(id, track, seconds, curve) {
+    this.#send('mix_commit', { next_id: id, seconds, curve, ...this.#metadata(track) });
+    this.#resetState(id);
+    this.paused = false;
   }
 
   reset() {
     this.#send('clear');
-    ++this.#id;
+    this.#resetState(++this.#serial);
+  }
+
+  #resetState(id) {
+    this.#id = id;
     this.#position = 0;
     this.duration = NaN;
     this.paused = true;
@@ -71,6 +97,12 @@ class WindowsAudio extends EventTarget {
       return;
     }
     const event = message.event;
+    if (event === 'mixplaying') {
+      this.dispatchEvent(new CustomEvent(event, {
+        detail: { id: message.next_id, length: message.length },
+      }));
+      return;
+    }
     if (event !== 'error' && (!this.seeking || event === 'seeked')) {
       this.#position = message.position ?? this.#position;
     }

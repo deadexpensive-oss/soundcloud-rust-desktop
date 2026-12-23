@@ -1,0 +1,34 @@
+{
+  "name": "soundwave · Ссылки SoundCloud",
+  "description": "Передаёт публичные ссылки на треки в уже открытый плеер soundwave для Windows.",
+  "manifest_version": 3,
+  "icons": {
+    "16": "soundwave-16.png",
+    "32": "soundwave-32.png",
+    "48": "soundwave-48.png",
+    "128": "soundwave-128.png"
+  },
+  "version": "1.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2LABIetXOJtw7MDnoWjpjMpJVwt79PIZ/KMZG6Jh9guTPDjC4IxRO6E87CIfVGNf2c1+g5alPFslpdGBruk2vJ9mCG/ylj3/OXxGUPaPTJpzaZ//7Ztl2AzkTQIljOzdBNsRdmdaho8j0aO+DTvhSlib5BX8ghzSpuGS8AqqI2Zv9xa2ERa/C2o98lInD/IKy4s0j4/FVidfybHfGQMNOeXzvZPv0pl8CliQuXKcnnu+ivxe/K3mCuHY01ob6i/p3CWUdaUgb/6qZTMkU7vnNV8k3DWp6xdN8uxOCP6n5vw+B3GKulFKKJD5T2IyWFtIUPTV0jk+xVG9oCHRc8zIZwIDAQAB",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "soundwave-links@deadexpensive-oss.github.io",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "permissions": ["nativeMessaging"],
+  "background": { "service_worker": "background.js", "scripts": ["background.js"] },
+  "content_scripts": [
+    {
+      "matches": ["https://soundcloud.com/*", "https://www.soundcloud.com/*", "https://m.soundcloud.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["opened.html"],
+      "matches": ["https://soundcloud.com/*", "https://www.soundcloud.com/*", "https://m.soundcloud.com/*"]
+    }
+  ]
+}

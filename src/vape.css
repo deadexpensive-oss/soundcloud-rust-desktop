@@ -1,0 +1,123 @@
+/* Share the brand violet with soundwave-icon.svg. */
+.sw-name, .profile-lines > .sw-name { display:flex; align-items:center; min-width:0; gap:6px; }
+.sw-name > strong { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.vape-badge {
+  display:inline-flex; align-items:center; justify-content:center; flex:none; gap:4px;
+  white-space:nowrap; color:#160f31; background:linear-gradient(110deg,#d4c8ff,#ad9bff 52%,#9987ff);
+  font:750 12px/16px Manrope,"Segoe UI",sans-serif; letter-spacing:0;
+  height:20px; padding:0 7px; border-radius:7px; vertical-align:middle;
+}
+.vape-badge::before {
+  content:""; flex:none; width:14px; height:14px;
+  background:currentColor; mask:url('/ui/vape-wave.svg') center/contain no-repeat;
+}
+@media (min-width:1011px) {
+  .sidebar-footer:has([data-my-vape]:not([hidden])) { padding-inline:4px; }
+  .profile-button:has([data-my-vape]:not([hidden])) { gap:6px; padding-inline:2px 0; }
+}
+.room-members > .sw-name { max-width:100%; }
+.room-members > .sw-name strong { font-weight:650; }
+.room-identity .sw-name { gap:7px; }
+#settings-profile:has([data-my-vape]:not([hidden])) { gap:8px; padding-right:10px; }
+#settings-profile:has([data-my-vape]:not([hidden])) > img { display:none; }
+#settings-profile > .profile-photo + span { flex:1; }
+.room-live small .sw-name { vertical-align:middle; display:inline-flex; max-width:100%; }
+@media (max-width:1010px) {
+  .profile-lines > .sw-name { gap:4px; }
+  .profile-lines .vape-badge { padding-inline:6px; }
+  .profile-lines .vape-badge::before { display:none; }
+}
+
+.vape-card {
+  padding:18px; border-radius:17px;
+  background:linear-gradient(115deg,#231d39,#181625 64%,#201c33);
+  color:#faf8ff; overflow:hidden; border:1px solid #3c3258;
+}
+.vape-header, .vape-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.vape-header { justify-content:space-between; }
+.vape-header .vape-badge { border-radius:9px; padding:0 10px; font-size:15px; height:28px; line-height:20px; gap:6px; }
+.vape-header .vape-badge::before { width:16px; height:16px; }
+.vape-header strong { font-size:14px; letter-spacing:-.03em; }
+.vape-card p { margin:11px 0 0; color:#d5cfe6; font-size:13px; line-height:1.55; }
+.vape-card .vape-notice { color:#b6afd0; font-size:12px; }
+.vape-actions, #vape-manage { margin-top:15px; }
+#social-content .vape-card .accent { background:#bcafff; color:#180e2f; border:0; }
+#social-content .vape-card .accent:hover { background:#d2c9ff; }
+#vape-manage, #social-content .vape-card .secondary { background:#ffffff10; color:#f8f6ff; border:0; }
+#vape-manage { border-radius:20px; font-weight:750; padding:7px 14px; min-height:32px; }
+#vape-manage:hover, #social-content .vape-card .secondary:hover { background:#ffffff1a; }
+[data-settings="appearance"] { padding-top:6px; }
+#palette-label { margin:22px 0 10px; font-size:15px; }
+#palette-hint { color:var(--dim); font-size:12px; line-height:1.5; margin-top:12px; }
+#palettes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+#palettes button {
+  position:relative; border:1px solid #ffffff0f; border-radius:15px; padding:9px 9px 11px;
+  background:var(--sw-panel); color:#f7f7f7; font-weight:750; font-size:13px;
+}
+#palettes button:disabled { opacity:1; cursor:default; }
+#palettes button:enabled:hover { border-color:#ffffff52; }
+#palettes button[aria-pressed=true] { border-color:var(--sw-tint); }
+#palettes button:disabled::after {
+  content:""; position:absolute; bottom:11px; right:12px; width:15px; height:18px;
+  background:#d4d1de; mask:url('/settings/lock-simple.svg') center/contain no-repeat;
+}
+#palettes button[aria-pressed=true]::after {
+  content:""; position:absolute; bottom:16px; right:15px; width:9px; height:5px;
+  border:solid var(--sw-tint); border-width:0 0 2px 2px; transform:rotate(-45deg);
+}
+/* A small, static preview of the sidebar, wave and transport. */
+#palettes i {
+  display:block; height:76px; margin-bottom:9px; border-radius:9px;
+  background:
+    radial-gradient(circle at 54% 83%, var(--sw-tint) 3px, transparent 3.8px),
+    linear-gradient(var(--sw-tint) 0 0) 34% 37% / 17% 5px,
+    linear-gradient(#ffffff44 0 0) 35% 51% / 20% 2px,
+    linear-gradient(var(--sw-chip) 0 0) 6% 33% / 16% 7px,
+    linear-gradient(var(--sw-bar) 0 0) center 93% / 94% 24%,
+    linear-gradient(var(--sw-bar) 0 0) 4% 19% / 20% 63%,
+    radial-gradient(ellipse at 82% 46%,var(--sw-chip),var(--sw-panel) 65%) 94% 23% / 70% 44%,
+    var(--sw-base);
+  background-repeat:no-repeat;
+}
+@media (max-width:450px) {
+  .vape-card { padding:13px; }
+  #palettes i { height:58px; }
+  #palettes { gap:6px; }
+  #palettes button { font-size:12px; }
+  #palettes button:disabled::after { right:6px; width:12px; }
+  #palettes button[aria-pressed=true]::after { right:8px; }
+}
+
+/* These colours are shared by the theme samples and the actual application.
+   No filters, background tasks or extra canvas frames. */
+[data-palette="classic"] {
+  --sw-base:#090909; --sw-panel:#141414; --sw-chip:#353535; --sw-bar:#222; --sw-tint:#fafafa;
+}
+[data-palette="iris"] {
+  --sw-base:#0e0b15; --sw-panel:#181422; --sw-chip:#3e305f; --sw-bar:#231c33; --sw-tint:#b4a1ff;
+}
+[data-palette="lagoon"] {
+  --sw-base:#061316; --sw-panel:#0d2024; --sw-chip:#174d52; --sw-bar:#113036; --sw-tint:#77e4d7;
+}
+[data-palette="sunset"] {
+  --sw-base:#160e10; --sw-panel:#25171b; --sw-chip:#633336; --sw-bar:#341f24; --sw-tint:#ffb198;
+}
+body[data-palette], body[data-palette] :is(#search,#now-playing,#discord-dialog,#social-dialog) {
+  background-color:var(--sw-base);
+}
+body[data-palette] :is(.shell,#now-playing,#discord-dialog,#social-dialog,.track-menu,#soundcloud-playlist-dialog) {
+  --panel:var(--sw-panel); --chosen:var(--sw-chip); --control:var(--sw-base);
+  --hover:var(--sw-bar); --muted:#b7b6c0; --dim:#b7b6c0; --accent:var(--sw-tint);
+  --accent-ink:#131017; --surface:var(--sw-panel); --raised:var(--sw-bar); --border:var(--sw-chip);
+  color:#fafafa;
+}
+body[data-palette] :is(.feature,.room-box) { background:linear-gradient(108deg,var(--sw-panel) 32%,var(--sw-bar)); }
+body[data-palette] #wave-halftone { background:radial-gradient(ellipse at center,var(--sw-chip),transparent 70%); }
+body[data-palette] :is(.player-bar,#profile-avatar,#settings-avatar,.settings-menu button:hover,.track[data-playback]:hover) {
+  background:var(--sw-bar);
+}
+body[data-palette] :is(.nav[aria-current="page"],.nav[aria-pressed="true"],.track[data-playback] strong,.settings-menu button[aria-current="page"]) {
+  color:var(--sw-tint);
+}
+body[data-palette] .search-field:focus-within { outline-color:var(--sw-tint); }
+body[data-palette] #settings-volume { accent-color:var(--sw-tint); }

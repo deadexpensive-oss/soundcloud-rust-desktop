@@ -16,6 +16,7 @@ use windows::{
 };
 use wry::WebView;
 
+mod mix;
 mod routed;
 
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
@@ -62,6 +63,26 @@ pub(crate) enum Command {
         previous: bool,
         next: bool,
     },
+    MixPrepare {
+        id: u32,
+        next_id: u32,
+        url: String,
+    },
+    MixStart {
+        id: u32,
+        next_id: u32,
+    },
+    MixCommit {
+        id: u32,
+        next_id: u32,
+        seconds: f64,
+        curve: mix::Curve,
+        title: String,
+        artist: String,
+    },
+    MixCancel {
+        id: u32,
+    },
 }
 
 pub(crate) enum Event {
@@ -93,6 +114,8 @@ pub(crate) struct Output {
     proxy: EventLoopProxy<AppEvent>,
     route: crate::catalog::MediaRoute,
     track: Option<Track>,
+    mix: Option<mix::Transition>,
+    gain: f64,
     previous: bool,
     next: bool,
 }
@@ -103,6 +126,8 @@ impl Output {
             proxy,
             route,
             track: None,
+            mix: None,
+            gain: 0.0,
             previous: false,
             next: false,
         }
@@ -113,18 +138,25 @@ impl Output {
             Event::Command(command) => self.command(command, webview),
             Event::Prepared { id, source } => {
                 if let Some(track) = self.track.as_mut().filter(|track| track.id == id) {
-                    if let Some(source) =
-                        source.filter(|s| track.player.SetSource(&s.media).is_ok())
-                    {
-                        track.routed = Some(source);
-                    } else {
+                    if !track.set_routed_source(source) {
+                        self.cancel_mix();
+                        let track = self.track.as_mut().unwrap();
                         track.notice(Notice::Failed, webview);
+                    }
+                } else if let Some(mix::Transition::Pending(track)) = &mut self.mix {
+                    if track.id == id && !track.set_routed_source(source) {
+                        self.cancel_mix();
                     }
                 }
             }
             Event::Media { id, notice } => {
-                if let Some(track) = self.track.as_mut().filter(|track| track.id == id) {
-                    track.notice(notice, webview);
+                if self.track.as_ref().is_some_and(|track| track.id == id) {
+                    if matches!(notice, Notice::Failed | Notice::Ended) {
+                        self.cancel_mix();
+                    }
+                    self.track.as_mut().unwrap().notice(notice, webview);
+                } else {
+                    self.mix_notice(id, notice, webview);
                 }
             }
             Event::Key { id, key } => {
@@ -145,7 +177,9 @@ impl Output {
                 title,
                 artist,
             } => {
+                self.mix = None;
                 self.track = None;
+                self.gain = volume_gain(volume);
                 let stream = url::Url::parse(&url)
                     .ok()
                     .filter(crate::catalog::is_soundcloud_media);
@@ -160,7 +194,7 @@ impl Output {
                     self.route.agent(),
                     position,
                     volume,
-                    (&title, &artist),
+                    Some((&title, &artist)),
                 ) {
                     Ok(track) => {
                         track.controls(self.previous, self.next);
@@ -180,7 +214,17 @@ impl Output {
             }
             Command::Clear { id } => {
                 if self.track.as_ref().is_some_and(|track| track.id == id) {
+                    self.mix = None;
                     self.track = None;
+                }
+                return;
+            }
+            Command::MixPrepare { id, .. }
+            | Command::MixStart { id, .. }
+            | Command::MixCommit { id, .. }
+            | Command::MixCancel { id } => {
+                if self.track.as_ref().is_some_and(|track| track.id == id) {
+                    self.mix_command(command, webview);
                 }
                 return;
             }
@@ -189,9 +233,18 @@ impl Output {
             | Command::Seek { id, .. }
             | Command::Volume { id, .. } => id,
         };
-        let Some(track) = self.track.as_mut().filter(|track| track.id == id) else {
+        if !self.track.as_ref().is_some_and(|track| track.id == id) {
             return;
-        };
+        }
+        if matches!(command, Command::Pause { .. } | Command::Seek { .. }) {
+            self.cancel_mix();
+        }
+        if let Command::Volume { volume, .. } = command {
+            self.gain = volume_gain(volume);
+            self.apply_gain();
+            return;
+        }
+        let track = self.track.as_mut().unwrap();
         let result = match command {
             Command::Play { .. } => {
                 track.wants_play = true;
@@ -212,21 +265,23 @@ impl Output {
                 }
             }
             Command::Seek { position, .. } => track.seek(position),
-            Command::Volume { volume, .. } => track.player.SetVolume(volume_gain(volume)),
             _ => return,
         };
         if result.is_err() {
+            self.cancel_mix();
+            let track = self.track.as_mut().unwrap();
             track.notice(Notice::Failed, webview);
         }
     }
 
     pub(crate) fn update(&mut self, webview: &WebView) -> Option<Instant> {
+        let fade_tick = self.update_mix();
         let track = self.track.as_mut()?;
         if track.next_update.is_some_and(|next| Instant::now() >= next) {
             track.snapshot("timeupdate", webview);
             track.next_update = Some(Instant::now() + POSITION_INTERVAL);
         }
-        track.next_update
+        track.next_update.into_iter().chain(fade_tick).min()
     }
 }
 
@@ -251,7 +306,7 @@ impl Track {
         route: Option<ureq::Agent>,
         position: f64,
         volume: f64,
-        (title, artist): (&str, &str),
+        metadata: Option<(&str, &str)>,
     ) -> Result<Self> {
         let player = MediaPlayer::new()?;
         let setup: Result<Self> = (|| {
@@ -263,7 +318,13 @@ impl Track {
             player.MediaEnded(&signal(proxy, id, Notice::Ended))?;
             session.PlaybackStateChanged(&signal(proxy, id, Notice::State))?;
             session.SeekCompleted(&signal(proxy, id, Notice::Seeked))?;
-            let transport = transport_controls(&player, proxy, id, title, artist).ok();
+            let transport = if let Some((title, artist)) = metadata {
+                transport_controls(&player, proxy, id, title, artist).ok()
+            } else {
+                // Only the foreground track should respond to system media keys.
+                player.CommandManager()?.SetIsEnabled(false)?;
+                None
+            };
             let loader = if let Some(client) = route {
                 Some(
                     routed::Loader::start(proxy.clone(), id, url, client).map_err(|_| {
@@ -295,6 +356,11 @@ impl Track {
             let _ = player.Close();
         }
         setup
+    }
+
+    fn set_routed_source(&mut self, source: Option<routed::Source>) -> bool {
+        self.routed = source.filter(|s| self.player.SetSource(&s.media).is_ok());
+        self.routed.is_some()
     }
 
     fn controls(&self, previous: bool, next: bool) {

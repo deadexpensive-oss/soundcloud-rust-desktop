@@ -6,6 +6,7 @@ const track = '(?:soundcloud:tracks:)?' + id;
 const playlist = '(?:soundcloud:playlists:)?' + id;
 const likes = new RegExp('^/likes/tracks/soundcloud:tracks:' + id + '$');
 const playlistPath = new RegExp('^/playlists/' + playlist + '$');
+const playlistTracks = new RegExp('^/playlists/' + playlist + '/tracks$');
 const streamPath = new RegExp(
   '^/tracks/' + track + '/streams/(?:[A-Za-z0-9_:-]{1,128}/){0,4}[A-Za-z0-9_:-]{1,128}$',
 );
@@ -18,8 +19,8 @@ const readable = [
   /^\/me\/feed$/,
   /^\/playlists$/,
   follow,
-  new RegExp('^' + artist + '(?:/(?:tracks|playlists|related|reposts/tracks))?$'),
-  /^\/me(?:\/(?:tracks|playlists|likes\/(?:tracks|playlists|system-playlists)|recently-played\/tracks|followings\/tracks))?$/,
+  new RegExp('^' + artist + '(?:/(?:tracks|playlists|related|reposts/tracks|likes/tracks))?$'),
+  /^\/me(?:\/(?:tracks|playlists|likes\/(?:tracks|playlists|system-playlists)|recently-played\/tracks|followings(?:\/tracks)?))?$/,
   new RegExp('^/tracks(?:/' + track + '(?:/related|/streams)?)?$'),
   new RegExp('^/playlists/' + playlist + '(?:/tracks)?$'),
   /^\/system-playlists\/(?:trending-by-genre:[a-z-]+|soundcloud:system-playlists:[a-zA-Z0-9:_-]{1,160})$/,
@@ -85,11 +86,10 @@ function validQuery(path, search) {
     keys.add(key);
     const valid = {
       limit: () => /^([1-9]|[12][0-9]|30)$/.test(value) ||
-        (value === '100' && artistTracks.test(path)) || (value === '50' && artistAlbums.test(path)),
+        (value === '100' && (artistTracks.test(path) || playlistTracks.test(path))) || (value === '50' && artistAlbums.test(path)),
       offset: () => /^[0-9]{1,10}$/.test(value),
       cursor: () => true,
-      q: () => (path === '/tracks' && [...value].length <= 160) ||
-        (path === '/playlists' && [...value].length <= 120),
+      q: () => (path === '/tracks' || path === '/playlists') && [...value].length <= 160,
       urns: () =>
         path === '/tracks' && value.split(',').length <= 30 &&
         value.split(',').every((t) => trackUrn.test(t)),
@@ -106,6 +106,7 @@ function validQuery(path, search) {
   }
   if (path === '/tracks') return keys.has('q') !== keys.has('urns');
   if (path === '/playlists') return keys.has('q') && keys.has('show_tracks');
+  if (path === '/me/followings') return [...keys].every(k => ['limit','offset','cursor'].includes(k));
   if (follow.test(path)) return keys.size === 0;
   if (path === '/resolve') return keys.size === 1 && keys.has('url');
   return true;

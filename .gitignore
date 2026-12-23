@@ -1,4 +1,6 @@
 /target/
+robokassa*.json
+robokassa*.cred
 .env
 .env.*
 .dev.vars
@@ -16,3 +18,5 @@ account.lock
 account.*.tmp
 api-credentials.dat
 api-credentials.*.tmp
+soundwave-login*.dat
+soundwave-login*.tmp

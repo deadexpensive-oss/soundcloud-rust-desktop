@@ -5,7 +5,8 @@
 const discovery = (() => {
   const sections = new Map();
   const waiting = new Map();
-  const follows = new Map();
+  const recentFollows = new Map();
+  const writingFollows = new Set();
   const previous = [];
   const homeRows = ['releases', 'recommendations', 'charts', 'suggested-playlists'];
   const detailRows = ['popular', 'albums', 'reposts', 'similar-artists'];
@@ -111,11 +112,14 @@ const discovery = (() => {
     return [...new Map(items.map(item => [item.urn, item])).values()];
   }
 
-  function play(list, index = 0) {
+  function play(list, index = 0, recommendations = false) {
     if (!list[index]) return;
     stopWave();
     playback.fromAccount = account.connected;
-    playback.queue = [...list];
+    playback.fromRecommendations = recommendations;
+    const source = page?.kind === 'set' && page.tracks === list && page.next
+      ? { publicSet: true, urn: page.item.urn, next: page.next } : null;
+    setPlaybackQueue([...list], source);
     playAt(index);
   }
 
@@ -125,7 +129,7 @@ const discovery = (() => {
     const li = el('li', artist ? 'music-card artist-card' : 'music-card');
     const activate = () => {
       if (artist) openArtist(artist);
-      else if (song) play(queue, queue.indexOf(item));
+      else if (song) play(queue, queue.indexOf(item), label === 'recommendation');
       else openPage({ kind: 'set', item });
     };
     const cover = el('span', 'shelf-cover');
@@ -260,7 +264,7 @@ const discovery = (() => {
     function collect(list) {
       for (const track of list) {
         const key = track.artistInfo?.urn || artistKey(track);
-        if (!track.urn || track.private || !key || selected.has(key)) continue;
+        if (!track.urn || track.private || !canRecommend(track) || !key || selected.has(key)) continue;
         selected.set(key, track);
         if (selected.size === 2) break;
       }
@@ -270,15 +274,16 @@ const discovery = (() => {
       try { collect(songs(await libraryPage('likes', signal))); }
       catch (error) { if (!selected.size || signal.aborted) throw error; }
     }
-    if (!selected.size) collect(songs(await libraryPage('following', signal)));
+    if (!selected.size) collect(songs(await libraryPage('following-tracks', signal)));
     return [...selected.values()];
   }
 
-  function seeds(home) {
-    return home.sources ||= pickSeeds(home).catch(error => {
+  async function seeds(home) {
+    home.sources ||= pickSeeds(home).catch(error => {
       home.sources = null;
       throw error;
     });
+    return (await home.sources).filter(canRecommend);
   }
 
   async function releases(home) {
@@ -287,7 +292,7 @@ const discovery = (() => {
     const albums = sets(feed).filter(list => list.album);
     const tracks = songs(feed);
     if (albums.length + tracks.length < 6) {
-      try { appendTracks(tracks, songs(await libraryPage('following', signal))); }
+      try { appendTracks(tracks, songs(await libraryPage('following-tracks', signal))); }
       catch (error) { if (signal.aborted || !tracks.length && !albums.length) throw error; }
     }
     if (!albums.length && !tracks.length) {
@@ -326,15 +331,25 @@ const discovery = (() => {
     const responses = await Promise.allSettled(source.map(track =>
       api('/api/related?' + new URLSearchParams({ urn: track.urn }), { signal })));
     signal.throwIfAborted();
-    const good = responses.filter(r => r.status === 'fulfilled').map(r => songs(r.value));
-    if (source.length && !good.length) throw responses[0].reason;
+    if (source.length && responses.every(r => r.status === 'rejected')) throw responses[0].reason;
+    home.related = source.map((seed, index) => ({
+      seed, tracks: songs(responses[index].value),
+    }));
+    refreshRecommendations(home);
+  }
+
+  function refreshRecommendations(home) {
+    if (!home?.related || home.signal.aborted) return;
+    const groups = home.related.filter(group => canRecommend(group.seed));
+    const source = groups.map(group => group.seed);
+    const good = groups.map(group => group.tracks);
     const seen = new Set(home.recent.concat(source).map(songKey));
     const tracks = [];
     // Alternate seeds and exclude duplicate uploads of the same song.
     for (let i = 0; i < Math.max(0, ...good.map(g => g.length)); i++) {
       for (const group of good) {
         const track = group[i];
-        if (!track || seen.has(songKey(track))) continue;
+        if (!canRecommend(track) || seen.has(songKey(track))) continue;
         seen.add(songKey(track));
         tracks.push(track);
       }
@@ -344,7 +359,7 @@ const discovery = (() => {
     const cards = [];
     tracks.splice(12);
     tracks.forEach((track, i) => {
-      cards.push(card(track, tracks));
+      cards.push(card(track, tracks, 'recommendation'));
       const artist = track.artistInfo;
       if (artist && !authors.has(artist.urn) && i % 3 === 0) {
         cards.push(card(artist));
@@ -444,22 +459,46 @@ const discovery = (() => {
     follow.title = state === true ? 'Отписаться в SoundCloud' : $('#follow-label').textContent;
   }
 
+  // A list can briefly lag behind a confirmed PUT/DELETE. Don't cache reads
+  // between visits, and never let this short-lived reconciliation cross users.
+  function pruneFollows() {
+    const now = Date.now();
+    for (const [urn, change] of recentFollows) if (change.until <= now) recentFollows.delete(urn);
+  }
+
+  function mergeFollowings(current, incoming) {
+    pruneFollows();
+    const artists = new Map();
+    for (const change of [...recentFollows.values()].reverse()) {
+      if (change.following) artists.set(change.artist.urn, change.artist);
+    }
+    for (const artist of current) artists.set(artist.urn, artist);
+    for (const raw of incoming || []) {
+      const artist = person(raw);
+      if (artist) artists.set(artist.urn, artist);
+    }
+    for (const [urn, change] of recentFollows) if (!change.following) artists.delete(urn);
+    return [...artists.values()];
+  }
+
   async function checkFollow(p) {
     const { urn } = p.item;
-    if (!account.connected || follows.has(urn)) {
-      setFollowButton(follows.get(urn), false);
+    pruneFollows();
+    p.following = recentFollows.get(urn)?.following;
+    if (!account.connected || writingFollows.has(urn) || p.following !== undefined) {
+      setFollowButton(p.following, writingFollows.has(urn));
       return;
     }
     setFollowButton(null, true);
+    const { signal } = p.controller;
     try {
-      const state = await request('following', p.controller.signal, { urn });
-      if (page !== p) return;
+      const state = await request('following', signal, { urn });
+      if (page !== p || signal.aborted) return;
       if (typeof state.following !== 'boolean') throw new Error('Нет данных о подписке.');
-      if (follows.size > 64) follows.clear();
-      follows.set(urn, state.following);
+      p.following = state.following;
       setFollowButton(state.following, false);
     } catch {
-      if (page === p && !p.controller.signal.aborted) setFollowButton(null, false);
+      if (page === p && !signal.aborted) setFollowButton(null, false);
     }
   }
 
@@ -469,9 +508,11 @@ const discovery = (() => {
     if (!account.connected) return showAccount();
     const { urn } = p.item;
     notice();
-    if (!follows.has(urn)) return checkFollow(p);
-    const before = follows.get(urn);
+    if (writingFollows.has(urn)) return;
+    if (typeof p.following !== 'boolean') return checkFollow(p);
+    const before = p.following;
     const owner = likes;
+    writingFollows.add(urn);
     setFollowButton(before, true);
     try {
       const data = await api('/api/artist-follow', {
@@ -480,11 +521,24 @@ const discovery = (() => {
       });
       if (owner !== likes || !account.connected) return;
       if (data.following !== !before) throw new Error('SoundCloud не подтвердил изменение подписки.');
-      follows.set(urn, data.following);
+      p.following = data.following;
+      const artist = p.profile || p.item;
+      recentFollows.delete(urn);
+      recentFollows.set(urn, { artist, following: data.following, until: Date.now() + 20000 });
+      if (view.name === 'account' && account.section === 'following' && account.followingMode === 'artists') {
+        account.followings = mergeFollowings(account.followings, []);
+        render(true);
+      }
     } catch (error) {
       if (page === p) notice(error.message);
     } finally {
-      if (page?.kind === 'artist' && page.item.urn === urn) setFollowButton(follows.get(urn), false);
+      if (owner === likes) {
+        writingFollows.delete(urn);
+        if (page?.kind === 'artist' && page.item.urn === urn) {
+          page.following = p.following;
+          setFollowButton(p.following, false);
+        }
+      }
     }
   }
 
@@ -509,7 +563,7 @@ const discovery = (() => {
     rememberMissingLikes(tracks.slice(appendFrom));
     const show = popular ? tracks.slice(0, 5) : tracks;
     const rows = show.slice(appendFrom).map((song, i) => trackRow(song, appendFrom + i, {
-      queue: tracks, rank: appendFrom + i + 1,
+      queue: tracks, rank: appendFrom + i + 1, artistPage: p.kind !== 'set',
       metric: popular ? likesText(song.likes) || number(song.plays, ['прослушивание', 'прослушивания', 'прослушиваний']) : '',
     }));
     if (appendFrom) sections.get('popular').list.append(...rows);
@@ -528,7 +582,7 @@ const discovery = (() => {
   }
 
   async function primarySongs(p, signal) {
-    const data = await pageData(p, p.kind === 'set' ? 'set' : 'tracks', signal);
+    const data = await pageData(p, p.kind === 'artist' ? 'tracks' : p.kind, signal);
     signal.throwIfAborted();
     if (!p.tracks) {
       p.tracks = songs(data);
@@ -579,7 +633,7 @@ const discovery = (() => {
       signal.throwIfAborted();
       rememberMissingLikes(tracks);
       sections.get('reposts').extra.textContent = '↻  ' + p.item.name;
-      fill('reposts', tracks.map((track, i) => trackRow(track, i, { queue: tracks })));
+      fill('reposts', tracks.map((track, i) => trackRow(track, i, { queue: tracks, artistPage: true })));
     }, !p.saved.reposts);
     populate('similar-artists', signal, async () => {
       const data = await pageData(p, 'similar', signal);
@@ -633,7 +687,9 @@ const discovery = (() => {
     paintHero(p);
     setActions(p);
     $('#artist-follow').hidden = !artist;
-    sections.get('popular').name.textContent = artist ? 'Популярные' : p.kind === 'set' ? 'Треки' : 'Все треки';
+    $('#artist-likes').hidden = !artist;
+    sections.get('popular').name.textContent = artist ? 'Популярные' : p.kind === 'set' ? 'Треки'
+      : p.kind === 'artist-likes' ? 'Лайки артиста' : 'Все треки';
     syncListEnd();
     refreshVisibility();
     if (artist) {
@@ -688,7 +744,8 @@ const discovery = (() => {
   }
 
   function clearAccount() {
-    follows.clear();
+    recentFollows.clear();
+    writingFollows.clear();
     reset();
   }
 
@@ -712,6 +769,9 @@ const discovery = (() => {
     document.addEventListener('visibilitychange', refreshVisibility);
     for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('toggle', refreshVisibility);
     $('#artist-follow').onclick = toggleFollow;
+    $('#artist-likes').onclick = () => {
+      if (page?.kind === 'artist') openPage({ kind: 'artist-likes', item: page.profile || page.item });
+    };
     $('#detail-back').onclick = back;
     $('#detail-play').onclick = () => play(page.tracks);
     $('#detail-queue').onclick = () => {
@@ -727,5 +787,6 @@ const discovery = (() => {
     });
   }
 
-  return { init, start, reset, clearAccount, person, byline, openArtist, play, get active() { return Boolean(page); } };
+  return { init, start, reset, clearAccount, person, byline, openArtist, play, refreshRecommendations, card, sets, mergeFollowings,
+    get active() { return Boolean(page); } };
 })();
