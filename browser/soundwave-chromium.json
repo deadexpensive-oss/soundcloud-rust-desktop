@@ -1,0 +1,7 @@
+{
+  "name": "io.github.deadexpensive_oss.soundwave",
+  "description": "Open a public SoundCloud track in a running soundwave player",
+  "path": "..\\soundwave.exe",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://imjkdicmdbldecklppfalkodiiedajei/"]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "soundwave-native-tooling",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "linkedom": "0.18.15",
+    "postcss": "8.5.12",
+    "postcss-selector-parser": "7.1.4"
+  }
+}

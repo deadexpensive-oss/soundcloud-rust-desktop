@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="soundwave-invite" content="1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow">
+  <link rel="icon" href="data:,">
+  <meta property="og:title" content="Слушать вместе в soundwave">
+  <meta property="og:description" content="Приглашение в комнату для совместного прослушивания музыки.">
+  <title>Слушать вместе · soundwave</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;
+      padding:20px;background:#0b0a10;color:#faf9ff;font:15px/1.5 system-ui,sans-serif}
+    main{width:min(100%,430px);min-width:0;background:#17151e;border:1px solid #ffffff0f;
+      border-radius:28px;padding:clamp(20px,6vw,32px);text-align:center}
+    header{display:flex;gap:8px;align-items:center;justify-content:center;letter-spacing:-.7px;font-size:20px;font-weight:800}
+    svg{width:34px;height:34px}
+    h1{font-size:clamp(23px,6vw,32px);line-height:1.13;letter-spacing:-1.3px;margin:32px 0 8px}
+    p{margin:0 0 18px;font-size:14px;color:#b6b0c5}
+    output{font:700 clamp(23px,6vw,32px)/1.4 ui-monospace,Consolas,monospace;letter-spacing:.1em;user-select:all}
+    a,button{display:block;width:100%;border:0;border-radius:15px;text-align:center;background:#292533;
+      color:inherit;font:inherit;font-weight:650;cursor:pointer;text-decoration:none;padding:13px 10px;margin-top:8px}
+    a,#make button{background:#c2b0ff;color:#160f27}
+    a{margin-top:24px}
+    input{border:1px solid #50495f;background:#110f17;border-radius:14px;color:inherit;width:100%;
+      padding:14px;font:inherit;min-width:0;text-align:center}
+    input::placeholder{color:#aaa4b9}
+    input:focus-visible{outline:2px solid #c2b0ff;outline-offset:1px}
+    .actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    .actions button{font-size:14px;padding-inline:5px}
+    #notice:not(:empty),#manual{margin:14px 0 0}
+    #notice:empty{display:none}
+    @media(max-width:415px){.actions{display:block}}
+    :is(a,button):hover{filter:brightness(1.09)}
+    :is(a,button):focus-visible{outline:2px solid #fff;outline-offset:3px}
+    footer{margin-top:22px;color:#aaa4b9;font-size:13px}
+    [hidden]{display:none}
+  </style>
+  <script defer src="./room.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="150 130 460 460" aria-hidden="true">
+        <path fill="#8977FC" fill-rule="evenodd" d="
+          M163 458 295.5 406 174 379.2 300 352.5 170 283.4 320.7 311.2
+          C337 278.5 372 209 388.5 182.3 Q390 179.5 392.1 182.5
+          C402 196 423.5 246.5 433 272.2
+          C454.5 270.2 475.5 275.2 497 283.5
+          C523 260.3 563 228 579 224.9 Q584.8 223.6 584.8 233.5
+          C584.8 257.9 573.1 314.4 566.7 339.3
+          C573.7 354 577.9 371.3 577.9 388.6
+          C577.9 455.2 520.5 507.5 448.4 507.5
+          C417.3 507.5 390.1 497.5 366.5 480.4
+          L234 530 336.6 449 Z
+          M321 402.6
+          C325.3 366.6 346.4 338.5 374.8 338.5
+          C418.1 338.5 428.3 401.6 460.5 401.6
+          C482.6 401.6 500.5 369.5 531.3 369.5
+          Q543.8 369.5 555 375.2
+          C542.5 405.1 516.3 439.3 483.6 439.3
+          C436 439.3 435 379.5 375 379.5
+          C354 379.5 335 389.5 321 402.6 Z"/>
+      </svg>soundwave
+    </header>
+    <h1>Слушать вместе</h1>
+    <p id="hint">Открой приглашение, которое прислал ведущий.</p>
+    <noscript>Чтобы войти без JavaScript, скопируй восемь символов после # в адресе и вставь их в «Слушать вместе» на ПК.</noscript>
+    <form id="make" hidden>
+      <input id="entry" autocomplete="off" spellcheck="false" maxlength="160" placeholder="Код или ссылка" aria-label="Код или ссылка на комнату" required>
+      <button type="submit">Скопировать ссылку</button>
+      <footer>Код можно взять в плеере в разделе «Слушать вместе». Отправляй приглашение только друзьям.</footer>
+    </form>
+    <section id="invite" hidden>
+      <output id="code" aria-label="Код комнаты"></output>
+      <a id="open" rel="noreferrer">Открыть в soundwave</a>
+      <div class="actions">
+        <button type="button" id="copy">Скопировать код</button>
+        <button type="button" id="share">Скопировать ссылку</button>
+      </div>
+      <footer>Если плеер не открылся, вставь код в разделе «Слушать вместе» на ПК.</footer>
+    </section>
+    <p id="notice" role="status" aria-live="polite"></p>
+    <input id="manual" hidden readonly aria-label="Выделенный текст для копирования">
+  </main>
+</body>
+</html>

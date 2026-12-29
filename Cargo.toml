@@ -1,0 +1,48 @@
+[package]
+name = "soundwave-native"
+version = "0.12.16"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+
+[build-dependencies]
+embed-resource = "3"
+
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22"
+crypto_box = { version = "0.9.1", default-features = false, features = ["alloc", "salsa20"] }
+getrandom = "0.3"
+hyper-util = { version = "0.1.21", features = ["client-proxy", "client-proxy-system"] }
+semver = "1"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tao = "0.38"
+rusty-leveldb = { version = "4.0.2", default-features = false }
+ureq = { version = "3.6", default-features = false, features = ["json", "native-tls-no-default", "socks-proxy"] }
+url = "2"
+windows = { version = "0.62", features = ["Media_Core", "Media_Playback", "Media_Streaming_Adaptive", "Security_Cryptography", "Storage_Streams", "Foundation_Numerics", "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
+windows-registry = "0.101"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Controls_Dialogs", "Win32_System_Ole"] }
+windows-numerics = "0.3"
+http = "1"
+taffy = { version = "0.9", default-features = false, features = ["std", "taffy_tree", "block_layout", "flexbox", "grid", "content_size"] }
+rquickjs = "0.11"
+resvg = { version = "0.45", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "ico"] }
+x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
+zeroize = { version = "1.9", features = ["serde"] }
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[profile.dev]
+debug = 0
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 1

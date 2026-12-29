@@ -1,0 +1,17 @@
+#link-preview {
+  width: min(440px, calc(100vw - 32px));
+  padding: 22px;
+  background: #101010;
+  color: #fafafa;
+  border: 1px solid #252525;
+  border-radius: 20px;
+}
+#link-preview::backdrop { background: #000b; }
+#link-preview h2 { font-size: 19px; margin-bottom: 18px; }
+#link-preview .link-description { display: flex; align-items: center; gap: 14px; color: #aaa; font-size: 13px; }
+#link-preview .cover { flex: 0 0 66px; width: 66px; height: 66px; border-radius: 12px; }
+#link-preview .link-caption { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+#link-preview strong { color: #fafafa; font-size: 16px; }
+#link-preview button { border-radius: 18px; padding: 7px 14px; font-size: 13px; }
+#link-preview .secondary { border: 0; background: #1d1d1d; }
+#link-preview .secondary:hover { background: #292929; }

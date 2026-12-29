@@ -1,0 +1,3 @@
+# Keep upstream whitespace intact in the vendored DOM and license text.
+src/native/generated/tree.js text eol=lf linguist-generated=true -whitespace
+src/native/generated/THIRD-PARTY.txt text eol=lf linguist-generated=true -whitespace
